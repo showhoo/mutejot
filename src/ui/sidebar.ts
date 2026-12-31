@@ -1,0 +1,355 @@
+/**
+ * Live Transcript Sidebar Controller (`src/ui/sidebar.ts`).
+ *
+ * Works in both Firefox `sidebar_action` and Chromium `side_panel`.
+ * Displays real-time meeting captions, 1-click tagging (⭐/✅/📌/❓), keyword filtering,
+ * quick manual note entry (`:user-invalid` validated), and 1-click Offline Instant Summary.
+ */
+import { generateOfflineSummary } from "../ai/summarizer.js";
+import { clearChildren, el, renderMarkdownToFragment } from "../shared/dom-safe.js";
+import { detectDefaultLanguage, getTagIcon, getTagLabel, t } from "../shared/i18n.js";
+import {
+  applyThemeToDocument,
+  bindAccessibleValidation,
+  copyTextToClipboard,
+  cycleThemePreference,
+  ext,
+  formatThemeButtonLabel,
+  loadLanguagePreference,
+  loadThemePreference,
+  openHubTab,
+  saveLanguagePreference,
+  saveThemePreference,
+  sendRuntimeMessage,
+  subscribeThemePreference,
+} from "../shared/platform.js";
+import {
+  formatRelativeTime,
+  type ActiveSessionState,
+  type MeetingRecord,
+  type RuntimeMessage,
+  type ThemePreference,
+  type UiLanguage,
+  type UtteranceRecord,
+  type UtteranceTag,
+} from "../shared/types.js";
+import {
+  filterUtterances,
+  getMeeting,
+  listMeetings,
+  listUtterancesByMeeting,
+  putUtterance,
+} from "../storage/meeting-db.js";
+
+let currentLang: UiLanguage = detectDefaultLanguage();
+let currentTheme: ThemePreference = "auto";
+let activeState: ActiveSessionState = {
+  tabId: null,
+  meetingId: null,
+  platform: null,
+  title: "",
+  status: "idle",
+  captionsDetected: false,
+  utteranceCount: 0,
+  speakerCount: 0,
+  startedAt: null,
+  hudVisible: true,
+};
+let currentMeeting: MeetingRecord | null = null;
+let utterances: UtteranceRecord[] = [];
+let selectedTagFilter: UtteranceTag | "all" = "all";
+let searchQuery = "";
+let latestSummaryMd = "";
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+const titleEl = document.getElementById("sb-title")!;
+const subtitleEl = document.getElementById("sb-subtitle")!;
+const btnHub = document.getElementById("sb-btn-hub") as HTMLButtonElement;
+const btnLang = document.getElementById("sb-btn-lang") as HTMLButtonElement;
+const btnTheme = document.getElementById("sb-btn-theme") as HTMLButtonElement;
+const statusBadge = document.getElementById("sb-status")!;
+const statusText = document.getElementById("sb-status-text")!;
+const btnPause = document.getElementById("sb-btn-pause") as HTMLButtonElement;
+const btnSummary = document.getElementById("sb-btn-summary") as HTMLButtonElement;
+const ccNudge = document.getElementById("sb-cc-nudge")!;
+const searchInput = document.getElementById("sb-search") as HTMLInputElement;
+const tagFiltersEl = document.getElementById("sb-tag-filters")!;
+const summaryDrawer = document.getElementById("sb-summary-drawer")!;
+const summaryHeading = document.getElementById("sb-summary-heading")!;
+const summaryBody = document.getElementById("sb-summary-body")!;
+const btnCopyMd = document.getElementById("sb-btn-copy-md") as HTMLButtonElement;
+const btnCloseSummary = document.getElementById("sb-btn-close-summary") as HTMLButtonElement;
+const transcriptEl = document.getElementById("sb-transcript")!;
+const noteForm = document.getElementById("sb-note-form") as HTMLFormElement;
+const noteInput = document.getElementById("sb-note-text") as HTMLInputElement;
+const noteTagSelect = document.getElementById("sb-note-tag") as HTMLSelectElement;
+const noteSubmit = document.getElementById("sb-note-submit") as HTMLButtonElement;
+const noteError = document.getElementById("sb-note-error")!;
+const toastEl = document.getElementById("sb-toast")!;
+
+function showToast(msg: string): void {
+  toastEl.textContent = msg;
+  toastEl.hidden = false;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastEl.hidden = true;
+  }, 2200);
+}
+
+function renderTagFilters(): void {
+  clearChildren(tagFiltersEl);
+  const filters: Array<UtteranceTag | "all"> = ["all", "highlight", "action", "decision", "question"];
+  for (const f of filters) {
+    const label =
+      f === "all" ? t(currentLang, "allTags") : `${getTagIcon(f)} ${getTagLabel(f, currentLang)}`;
+    const btn = el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: label,
+      aria: { pressed: selectedTagFilter === f },
+      on: {
+        click: () => {
+          selectedTagFilter = f;
+          render();
+        },
+      },
+    });
+    tagFiltersEl.appendChild(btn);
+  }
+}
+
+async function toggleUtteranceTag(u: UtteranceRecord, tag: Exclude<UtteranceTag, "none">): Promise<void> {
+  const nextTag: UtteranceTag = u.tag === tag ? "none" : tag;
+  const updated: UtteranceRecord = { ...u, tag: nextTag, pinned: nextTag === "highlight" };
+  await putUtterance(updated);
+  utterances = utterances.map((item) => (item.id === u.id ? updated : item));
+  renderTranscript();
+}
+
+function renderTranscript(): void {
+  clearChildren(transcriptEl);
+  const visible = filterUtterances(utterances, {
+    query: searchQuery,
+    tag: selectedTagFilter,
+  });
+
+  if (visible.length === 0) {
+    transcriptEl.appendChild(
+      el("div", { className: "empty-state", text: t(currentLang, "noUtterancesYet") }),
+    );
+    return;
+  }
+
+  for (const u of visible) {
+    const tagButtons: Array<{ tag: Exclude<UtteranceTag, "none">; icon: string }> = [
+      { tag: "highlight", icon: "⭐" },
+      { tag: "action", icon: "✅" },
+      { tag: "decision", icon: "📌" },
+      { tag: "question", icon: "❓" },
+    ];
+
+    const tagBar = el(
+      "div",
+      { className: "utterance-tags" },
+      ...tagButtons.map(({ tag, icon }) =>
+        el("button", {
+          type: "button",
+          className: "tag-icon-btn",
+          text: icon,
+          title: getTagLabel(tag, currentLang),
+          aria: { label: getTagLabel(tag, currentLang), pressed: u.tag === tag },
+          on: { click: () => void toggleUtteranceTag(u, tag) },
+        }),
+      ),
+    );
+
+    const card = el(
+      "article",
+      { className: "utterance-card" },
+      el(
+        "div",
+        { className: "utterance-head" },
+        el(
+          "div",
+          { className: "utterance-meta" },
+          el("span", { className: "ts-chip", text: formatRelativeTime(u.relativeSec) }),
+          el("span", { className: "speaker-name", text: u.speaker }),
+          u.tag !== "none"
+            ? el("span", {
+                className: `tag-pill tag-${u.tag}`,
+                text: `${getTagIcon(u.tag)} ${getTagLabel(u.tag, currentLang)}`,
+              })
+            : null,
+        ),
+        tagBar,
+      ),
+      el("p", { className: "utterance-text", text: u.text }),
+    );
+    transcriptEl.appendChild(card);
+  }
+}
+
+function render(): void {
+  titleEl.textContent = t(currentLang, "brandName");
+  subtitleEl.textContent = currentMeeting?.title || t(currentLang, "brandSub");
+  btnHub.textContent = t(currentLang, "openHub");
+  btnLang.textContent = t(currentLang, "langToggle");
+  searchInput.placeholder = t(currentLang, "searchTranscript");
+  noteInput.placeholder = t(currentLang, "addNoteTextPlaceholder");
+  noteSubmit.textContent = t(currentLang, "addNoteBtn");
+  noteError.textContent = t(currentLang, "noteRequiredError");
+  btnSummary.textContent = t(currentLang, "summaryTitle");
+  btnCopyMd.textContent = t(currentLang, "copyMarkdown");
+  summaryHeading.textContent = t(currentLang, "modeOffline");
+
+  const themeUi = formatThemeButtonLabel(currentLang, currentTheme, true);
+  btnTheme.textContent = themeUi.text;
+  btnTheme.setAttribute("aria-label", themeUi.ariaLabel);
+
+  statusBadge.className =
+    activeState.status === "live"
+      ? "badge badge-live"
+      : activeState.status === "paused"
+        ? "badge badge-paused"
+        : "badge";
+  statusText.textContent =
+    activeState.status === "live"
+      ? t(currentLang, "statusLive")
+      : activeState.status === "paused"
+        ? t(currentLang, "statusPaused")
+        : t(currentLang, "statusIdle");
+
+  btnPause.disabled = activeState.status === "idle";
+  btnPause.textContent =
+    activeState.status === "paused" ? `▶ ${t(currentLang, "resume")}` : `⏸ ${t(currentLang, "pause")}`;
+
+  const showNudge =
+    activeState.status === "live" &&
+    Boolean(activeState.platform) &&
+    !activeState.captionsDetected &&
+    utterances.length === 0;
+  ccNudge.hidden = !showNudge;
+  if (showNudge) ccNudge.textContent = t(currentLang, "captionsOffHint");
+
+  renderTagFilters();
+  renderTranscript();
+}
+
+async function refresh(): Promise<void> {
+  const stateRes = await sendRuntimeMessage({ type: "MUTEJOT_GET_ACTIVE_STATE" });
+  if (stateRes.state) activeState = stateRes.state;
+
+  let targetMeetingId = activeState.meetingId;
+  if (!targetMeetingId) {
+    const all = await listMeetings().catch(() => [] as MeetingRecord[]);
+    targetMeetingId = all[0]?.id ?? null;
+  }
+
+  if (targetMeetingId) {
+    currentMeeting = await getMeeting(targetMeetingId).catch(() => null);
+    utterances = await listUtterancesByMeeting(targetMeetingId).catch(() => []);
+  } else {
+    currentMeeting = null;
+    utterances = [];
+  }
+
+  render();
+}
+
+// Event Listeners
+btnTheme.addEventListener("click", () => {
+  currentTheme = cycleThemePreference(currentTheme);
+  applyThemeToDocument(currentTheme);
+  void saveThemePreference(currentTheme);
+  render();
+});
+
+btnLang.addEventListener("click", () => {
+  currentLang = currentLang === "en" ? "zh-CN" : "en";
+  void saveLanguagePreference(currentLang);
+  render();
+});
+
+btnHub.addEventListener("click", () => {
+  void openHubTab(currentMeeting?.id);
+});
+
+btnPause.addEventListener("click", async () => {
+  const action = activeState.status === "paused" ? "resume" : "pause";
+  const res = await sendRuntimeMessage({ type: "MUTEJOT_TOGGLE_CAPTURE", action });
+  if (res.state) activeState = res.state;
+  render();
+});
+
+btnSummary.addEventListener("click", () => {
+  if (!currentMeeting) {
+    showToast(t(currentLang, "noUtterancesYet"));
+    return;
+  }
+  latestSummaryMd = generateOfflineSummary(currentMeeting, utterances, "executive", currentLang);
+  clearChildren(summaryBody);
+  summaryBody.appendChild(renderMarkdownToFragment(latestSummaryMd));
+  summaryDrawer.hidden = false;
+});
+
+btnCopyMd.addEventListener("click", async () => {
+  if (!latestSummaryMd) return;
+  const ok = await copyTextToClipboard(latestSummaryMd);
+  showToast(ok ? t(currentLang, "copiedMarkdown") : "Clipboard unavailable");
+});
+
+btnCloseSummary.addEventListener("click", () => {
+  summaryDrawer.hidden = true;
+});
+
+searchInput.addEventListener("input", () => {
+  searchQuery = searchInput.value;
+  renderTranscript();
+});
+
+noteForm.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (!noteForm.checkValidity()) {
+    noteInput.reportValidity();
+    noteInput.focus();
+    return;
+  }
+  const text = noteInput.value.trim();
+  const tag = (noteTagSelect.value as UtteranceTag) || "none";
+  const res = await sendRuntimeMessage({
+    type: "MUTEJOT_ADD_MANUAL_UTTERANCE",
+    meetingId: currentMeeting?.id,
+    speaker: currentLang === "zh-CN" ? "我" : "You",
+    text,
+    tag,
+  });
+  if (res.ok) {
+    noteForm.reset();
+    showToast(t(currentLang, "savedToast"));
+    await refresh();
+  }
+});
+
+ext?.runtime?.onMessage?.addListener?.((msg: RuntimeMessage) => {
+  if (msg?.type === "MUTEJOT_BROADCAST_UPDATE") {
+    void refresh();
+  }
+});
+
+subscribeThemePreference((theme) => {
+  currentTheme = theme;
+  applyThemeToDocument(theme);
+  render();
+});
+
+void (async () => {
+  bindAccessibleValidation(document);
+  const [theme, lang] = await Promise.all([
+    loadThemePreference(),
+    loadLanguagePreference(detectDefaultLanguage()),
+  ]);
+  currentTheme = theme;
+  currentLang = lang;
+  applyThemeToDocument(theme);
+  await refresh();
+})();

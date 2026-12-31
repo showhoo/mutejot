@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>MuteJot</title>
+  <link rel="stylesheet" href="styles/ui.css">
+</head>
+<body class="page-popup">
+  <header class="topbar">
+    <div class="brand">
+      <img src="icons/icon-48.png" alt="MuteJot" width="26" height="26">
+      <div>
+        <div id="brand-title" class="brand-title">MuteJot</div>
+        <div id="brand-sub" class="brand-sub">No-Bot Local Meeting Notes</div>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <button id="btn-lang" class="btn btn-ghost btn-sm" type="button">中文</button>
+      <button id="btn-theme" class="btn btn-ghost btn-sm" type="button" aria-label="Switch theme">◐</button>
+    </div>
+  </header>
+
+  <main class="popup-body">
+    <section class="card">
+      <div class="live-card-top">
+        <span id="status-badge" class="badge"><span class="badge-dot"></span><span id="status-text">Ready</span></span>
+        <span id="platform-pill" class="badge">No active call</span>
+      </div>
+      <div id="active-title" class="live-meeting-title">Waiting for meeting captions...</div>
+      <div id="active-stats" class="stats-row"></div>
+      <div id="cc-nudge" class="nudge-banner" hidden></div>
+
+      <div class="action-grid">
+        <button id="btn-toggle-capture" class="btn btn-primary" type="button">Pause</button>
+        <button id="btn-highlight" class="btn" type="button">⭐ Highlight</button>
+        <button id="btn-action" class="btn" type="button">✅ Action</button>
+        <button id="btn-sidebar" class="btn" type="button">Open Sidebar</button>
+      </div>
+    </section>
+
+    <section>
+      <div class="pane-head-row" style="margin-bottom: 6px;">
+        <span id="recent-label" class="section-label" style="margin-bottom: 0;">Recent Meetings</span>
+        <button id="btn-open-hub" class="btn btn-sm" type="button">Meeting Vault</button>
+      </div>
+      <div id="recent-list" class="meeting-list"></div>
+    </section>
+  </main>
+
+  <div id="popup-toast" class="toast-bar" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

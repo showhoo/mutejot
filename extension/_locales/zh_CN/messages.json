@@ -1,0 +1,18 @@
+{
+  "extensionName": {
+    "message": "默记 MuteJot — 免机器人本地会议记字幕与纪要",
+    "description": "扩展名称（<= 45 字符）"
+  },
+  "extensionDescription": {
+    "message": "不拉机器人进会！悄悄在本地保存 Google Meet、Teams、Zoom 实时字幕，一键生成清晰纪要与待办，免费导出 Word 和 Markdown。",
+    "description": "简短介绍（<= 132 字符）"
+  },
+  "cmdToggleCapture": {
+    "message": "暂停或继续本地会议字幕记录",
+    "description": "Alt+Shift+M 快捷键说明"
+  },
+  "cmdQuickHighlight": {
+    "message": "快速标星最新一条会议字幕",
+    "description": "Alt+Shift+H 快捷键说明"
+  }
+}

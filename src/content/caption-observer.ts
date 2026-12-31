@@ -1,0 +1,435 @@
+/**
+ * Multi-Platform Live Caption Observer & Closed Shadow DOM Floating Pill (`src/content/caption-observer.ts`).
+ *
+ * - Runs ONLY on Google Meet, Microsoft Teams Web, and Zoom Web (scoped via manifest.json).
+ * - Batches DOM inspections with `requestAnimationFrame` + throttle so meeting video/audio never janks.
+ * - Mounts a Closed Shadow DOM minimizable pill (`● Live`, speaker count, ⭐ Highlight, ✅ Action,
+ *   Pause/Resume, Open Panel) with ZERO CSS leakage into host meeting apps and ZERO `innerHTML`.
+ */
+import { clearChildren, el } from "../shared/dom-safe.js";
+import { detectDefaultLanguage, t } from "../shared/i18n.js";
+import { sendRuntimeMessage } from "../shared/platform.js";
+import type {
+  ActiveSessionState,
+  ExtractedCaption,
+  MeetingPlatform,
+  RuntimeMessage,
+  UiLanguage,
+} from "../shared/types.js";
+import {
+  detectMeetingPlatform,
+  extractCaptionsFromDocument,
+  extractMeetingTitle,
+} from "./platform-adapters.js";
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const win = window as unknown as Record<string, any>;
+
+function resolveEffectivePlatform(): MeetingPlatform | null {
+  const detected = detectMeetingPlatform(window.location.href);
+  if (detected) return detected;
+
+  // Local loopback test fixture hook (only active on 127.0.0.1 / localhost during E2E tests)
+  if (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost") {
+    const sim = document.documentElement?.getAttribute("data-mutejot-sim-platform");
+    if (sim === "google-meet" || sim === "microsoft-teams" || sim === "zoom-web") {
+      return sim;
+    }
+  }
+  return null;
+}
+
+const PILL_CSS = `
+:host {
+  all: initial;
+  position: fixed;
+  right: 18px;
+  bottom: 84px;
+  z-index: 2147483640;
+  font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #f8fafc;
+}
+.pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: 999px;
+  background: rgba(11, 18, 34, 0.92);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  box-shadow: 0 10px 28px rgba(2, 6, 23, 0.42);
+  backdrop-filter: blur(8px);
+  color: #f8fafc;
+  font-size: 12px;
+  line-height: 1.2;
+  user-select: none;
+}
+.pill.collapsed {
+  padding: 6px 10px;
+  gap: 6px;
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.25);
+  flex-shrink: 0;
+}
+.dot.paused {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
+}
+.dot.cc-off {
+  background: #94a3b8;
+  box-shadow: none;
+}
+.status {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.meta {
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.nudge {
+  color: #fcd34d;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sep {
+  width: 1px;
+  height: 16px;
+  background: rgba(148, 163, 184, 0.28);
+}
+button {
+  all: unset;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease;
+}
+button:hover {
+  background: rgba(20, 184, 166, 0.28);
+}
+button:focus-visible {
+  outline: 2px solid #2dd4bf;
+  outline-offset: 2px;
+}
+button.icon-btn {
+  padding: 4px 6px;
+}
+.toast {
+  color: #34d399;
+  font-weight: 600;
+  font-size: 11px;
+  white-space: nowrap;
+}
+`;
+
+function initCaptionObserver(): void {
+  if (win.__mutejotObserverInstalled) return;
+
+  const platform = resolveEffectivePlatform();
+  if (!platform) return;
+
+  win.__mutejotObserverInstalled = true;
+
+  const lang: UiLanguage = detectDefaultLanguage();
+  let paused = false;
+  let collapsed = false;
+  let captionsDetected = false;
+  let utteranceCount = 0;
+  let speakerCount = 0;
+  let flashMessage = "";
+  let flashTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastPayloadFingerprint = "";
+  let lastSentAt = 0;
+  let rafScheduled = false;
+
+  // Mount Closed Shadow DOM pill (zero host CSS leakage!)
+  const host = document.createElement("div");
+  host.id = "mutejot-hud-host";
+  const shadow = host.attachShadow({ mode: "closed" });
+  const styleNode = document.createElement("style");
+  styleNode.textContent = PILL_CSS;
+  const pillContainer = document.createElement("div");
+  shadow.appendChild(styleNode);
+  shadow.appendChild(pillContainer);
+
+  function mountHost(): void {
+    if (!host.isConnected && document.body) {
+      document.body.appendChild(host);
+    }
+  }
+
+  function showFlash(msg: string): void {
+    flashMessage = msg;
+    renderPill();
+    if (flashTimer) clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      flashMessage = "";
+      renderPill();
+    }, 2200);
+  }
+
+  function renderPill(): void {
+    clearChildren(pillContainer);
+
+    const dotClass = paused ? "dot paused" : captionsDetected ? "dot" : "dot cc-off";
+
+    if (collapsed) {
+      const mini = el(
+        "div",
+        { className: "pill collapsed" },
+        el("span", { className: dotClass, aria: { hidden: true } }),
+        el("span", { className: "status", text: "MuteJot" }),
+        el("button", {
+          type: "button",
+          className: "icon-btn",
+          text: "+",
+          title: t(lang, "hudExpand"),
+          aria: { label: t(lang, "hudExpand") },
+          on: {
+            click: () => {
+              collapsed = false;
+              renderPill();
+            },
+          },
+        }),
+      );
+      pillContainer.appendChild(mini);
+      return;
+    }
+
+    const statusLabel = paused
+      ? t(lang, "hudPaused")
+      : captionsDetected
+        ? t(lang, "hudLive")
+        : t(lang, "hudTurnOnCc");
+
+    const metaText = `${speakerCount} ${t(lang, "speakersUnit")} · ${utteranceCount}`;
+
+    const pill = el(
+      "div",
+      { className: "pill", role: "region", aria: { label: "MuteJot Live Caption Controls" } },
+      el("span", { className: dotClass, aria: { hidden: true } }),
+      el("span", { className: captionsDetected || paused ? "status" : "nudge", text: statusLabel }),
+      el("span", { className: "meta", text: metaText }),
+      flashMessage ? el("span", { className: "toast", text: flashMessage }) : null,
+      el("span", { className: "sep", aria: { hidden: true } }),
+      el("button", {
+        type: "button",
+        text: `⭐ ${t(lang, "quickHighlight")}`,
+        on: {
+          click: async () => {
+            const res = await sendRuntimeMessage({ type: "MUTEJOT_QUICK_TAG", tag: "highlight" });
+            showFlash(res.ok ? "⭐" : t(lang, "noActiveLineToast"));
+          },
+        },
+      }),
+      el("button", {
+        type: "button",
+        text: `✅ ${t(lang, "quickAction")}`,
+        on: {
+          click: async () => {
+            const res = await sendRuntimeMessage({ type: "MUTEJOT_QUICK_TAG", tag: "action" });
+            showFlash(res.ok ? "✅" : t(lang, "noActiveLineToast"));
+          },
+        },
+      }),
+      el("button", {
+        type: "button",
+        text: paused ? `▶ ${t(lang, "resume")}` : `⏸ ${t(lang, "pause")}`,
+        on: {
+          click: async () => {
+            const res = await sendRuntimeMessage({
+              type: "MUTEJOT_TOGGLE_CAPTURE",
+              action: paused ? "resume" : "pause",
+            });
+            if (res.state) {
+              syncFromState(res.state);
+            } else {
+              paused = !paused;
+              renderPill();
+            }
+          },
+        },
+      }),
+      el("button", {
+        type: "button",
+        text: `▤ ${t(lang, "openHub")}`,
+        on: {
+          click: () => {
+            void sendRuntimeMessage({ type: "MUTEJOT_OPEN_HUB" });
+          },
+        },
+      }),
+      el("button", {
+        type: "button",
+        className: "icon-btn",
+        text: "−",
+        title: t(lang, "hudMinimize"),
+        aria: { label: t(lang, "hudMinimize") },
+        on: {
+          click: () => {
+            collapsed = true;
+            renderPill();
+          },
+        },
+      }),
+    );
+
+    pillContainer.appendChild(pill);
+  }
+
+  function syncFromState(state: ActiveSessionState): void {
+    paused = state.status === "paused";
+    utteranceCount = state.utteranceCount;
+    speakerCount = state.speakerCount;
+    if (state.captionsDetected) captionsDetected = true;
+    host.hidden = !state.hudVisible;
+    renderPill();
+  }
+
+  function computeFingerprint(captions: readonly ExtractedCaption[]): string {
+    return captions.map((c) => `${c.nodeKey}|${c.speaker}|${c.text}`).join("\n");
+  }
+
+  function scanAndSend(forceStatus = false): void {
+    if (paused) return;
+    const extraction = extractCaptionsFromDocument(platform!, document);
+    const prevDetected = captionsDetected;
+    captionsDetected = extraction.containerFound || extraction.captions.length > 0;
+
+    if (captionsDetected !== prevDetected) {
+      renderPill();
+      void sendRuntimeMessage({
+        type: "MUTEJOT_CAPTION_STATUS",
+        platform: platform!,
+        containerFound: captionsDetected,
+      });
+    }
+
+    if (extraction.captions.length === 0) {
+      if (forceStatus) {
+        void sendRuntimeMessage({
+          type: "MUTEJOT_CAPTION_STATUS",
+          platform: platform!,
+          containerFound: extraction.containerFound,
+        });
+      }
+      return;
+    }
+
+    const fp = computeFingerprint(extraction.captions);
+    const now = Date.now();
+    if (fp === lastPayloadFingerprint && now - lastSentAt < 4000) {
+      return;
+    }
+    lastPayloadFingerprint = fp;
+    lastSentAt = now;
+
+    void sendRuntimeMessage({
+      type: "MUTEJOT_CAPTION_EVENT",
+      platform: platform!,
+      title: extractMeetingTitle(platform!, document),
+      url: window.location.href,
+      captions: extraction.captions,
+      containerFound: extraction.containerFound,
+      timestampMs: now,
+    }).then((res) => {
+      if (res?.state) {
+        syncFromState(res.state);
+      }
+    });
+  }
+
+  function scheduleScan(): void {
+    if (rafScheduled || paused) return;
+    rafScheduled = true;
+    window.requestAnimationFrame(() => {
+      rafScheduled = false;
+      scanAndSend(false);
+    });
+  }
+
+  // Register background command listener
+  const runtimeApi = (globalThis as any).browser?.runtime ?? (globalThis as any).chrome?.runtime;
+  runtimeApi?.onMessage?.addListener?.((msg: RuntimeMessage) => {
+    if (msg?.type === "MUTEJOT_HUD_COMMAND") {
+      if (msg.command === "sync" && msg.state) {
+        syncFromState(msg.state);
+      } else if (msg.command === "flash" && msg.flashText) {
+        showFlash(msg.flashText);
+      }
+    }
+  });
+
+  // Mount HUD and announce session to background
+  mountHost();
+  renderPill();
+
+  void sendRuntimeMessage({
+    type: "MUTEJOT_SESSION_HELLO",
+    platform,
+    title: extractMeetingTitle(platform, document),
+    url: window.location.href,
+  }).then((res) => {
+    if (res?.state) syncFromState(res.state);
+  });
+
+  // Observe caption DOM mutations without blocking the meeting main thread
+  const observer = new MutationObserver((mutations) => {
+    // Ignore mutations originating from our own host
+    for (const m of mutations) {
+      if (m.target === host) continue;
+      scheduleScan();
+      break;
+    }
+  });
+
+  if (document.body) {
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+  }
+
+  // Gentle periodic check for CC status / late-mounted caption regions
+  const pollTimer = window.setInterval(() => {
+    mountHost();
+    scanAndSend(false);
+  }, 2500);
+
+  // Initial scan in case captions were already active before content script ran
+  scanAndSend(true);
+
+  // Clean up timer on page unload
+  window.addEventListener(
+    "pagehide",
+    () => {
+      observer.disconnect();
+      window.clearInterval(pollTimer);
+      if (flashTimer) clearTimeout(flashTimer);
+    },
+    { once: true },
+  );
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initCaptionObserver, { once: true });
+} else {
+  initCaptionObserver();
+}

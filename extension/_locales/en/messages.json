@@ -1,0 +1,18 @@
+{
+  "extensionName": {
+    "message": "MuteJot — No-Bot Local Meeting Notes",
+    "description": "Extension title (<= 45 chars)"
+  },
+  "extensionDescription": {
+    "message": "No bot joins your call. Quietly save live meeting captions locally and turn them into clear summaries & action items in one click.",
+    "description": "Short store summary (<= 132 chars)"
+  },
+  "cmdToggleCapture": {
+    "message": "Pause or resume local caption capture",
+    "description": "Shortcut description for Alt+Shift+M"
+  },
+  "cmdQuickHighlight": {
+    "message": "Highlight the latest meeting caption line",
+    "description": "Shortcut description for Alt+Shift+H"
+  }
+}

@@ -1,0 +1,278 @@
+/**
+ * Self-Contained Interactive HTML & A4 Print-to-PDF Exporter (`src/export/html-exporter.ts`).
+ *
+ * - Zero external scripts, zero CDN fonts, zero network requests.
+ * - Strict `escapeHtml()` on every meeting title, speaker, caption, and summary line.
+ * - Client filter script uses ONLY `addEventListener`, `classList.toggle`, and `textContent`
+ *   (zero `innerHTML`, zero inline event handlers, zero `eval`).
+ * - Includes speaker filter, tag filter, keyword search, light/dark toggle, and A4 `@media print` CSS.
+ */
+import { analyzeMeetingOffline } from "../ai/summarizer.js";
+import { escapeHtml } from "../shared/dom-safe.js";
+import { getPlatformLabel, getTagIcon, getTagLabel } from "../shared/i18n.js";
+import {
+  formatDuration,
+  formatRelativeTime,
+  type MeetingRecord,
+  type SummaryRecord,
+  type UiLanguage,
+  type UtteranceRecord,
+} from "../shared/types.js";
+
+export interface HtmlExportInput {
+  meeting: MeetingRecord;
+  utterances: readonly UtteranceRecord[];
+  summary?: SummaryRecord | null;
+  lang?: UiLanguage;
+}
+
+function renderSummaryLinesHtml(markdown: string): string {
+  const lines = String(markdown || "").split(/\r?\n/);
+  const parts: string[] = [];
+  let inList = false;
+
+  const closeList = () => {
+    if (inList) {
+      parts.push("</ul>");
+      inList = false;
+    }
+  };
+
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      closeList();
+      continue;
+    }
+    const hMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+    if (hMatch) {
+      closeList();
+      const lvl = Math.min(4, hMatch[1]!.length + 1);
+      parts.push(`<h${lvl}>${escapeHtml(hMatch[2]!)}</h${lvl}>`);
+      continue;
+    }
+    if (/^[-*]\s+/.test(trimmed)) {
+      if (!inList) {
+        parts.push("<ul>");
+        inList = true;
+      }
+      const itemText = trimmed.replace(/^[-*]\s+/, "");
+      parts.push(`<li>${escapeHtml(itemText)}</li>`);
+      continue;
+    }
+    if (trimmed.startsWith("|")) {
+      closeList();
+      parts.push(`<p class="tbl-line">${escapeHtml(trimmed)}</p>`);
+      continue;
+    }
+    closeList();
+    parts.push(`<p>${escapeHtml(trimmed)}</p>`);
+  }
+  closeList();
+  return parts.join("\n");
+}
+
+export function exportInteractiveHtml(input: HtmlExportInput): string {
+  const { meeting, utterances, summary } = input;
+  const lang: UiLanguage = input.lang ?? meeting.language;
+  const isZh = lang === "zh-CN";
+  const analysis = analyzeMeetingOffline(utterances);
+  const dateLabel = new Date(meeting.startedAt).toISOString().slice(0, 10);
+  const maxRelSec = utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
+  const durationLabel = formatDuration(meeting.startedAt, meeting.endedAt, maxRelSec);
+  const platformLabel = getPlatformLabel(meeting.platform, lang);
+  const speakers = Array.from(new Set(utterances.map((u) => u.speaker)));
+
+  const speakerOptionsHtml = speakers
+    .map((s) => `<option value="${escapeHtml(s.toLowerCase())}">${escapeHtml(s)}</option>`)
+    .join("");
+
+  const speakerRowsHtml = analysis.speakerStats
+    .map(
+      (s) =>
+        `<tr><td>${escapeHtml(s.speaker)}</td><td class="num">${s.utteranceCount}</td><td class="num">${s.wordCount}</td><td class="num">${s.sharePercent.toFixed(1)}%</td></tr>`,
+    )
+    .join("");
+
+  const utteranceCardsHtml = utterances
+    .map((u) => {
+      const ts = formatRelativeTime(u.relativeSec);
+      const badgeHtml =
+        u.tag !== "none"
+          ? `<span class="tag tag-${escapeHtml(u.tag)}">${escapeHtml(getTagIcon(u.tag))} ${escapeHtml(getTagLabel(u.tag, lang))}</span>`
+          : "";
+      const searchBlob = `${u.speaker} ${u.text}`.toLowerCase();
+      return [
+        `<article class="utt-card" data-speaker="${escapeHtml(u.speaker.toLowerCase())}" data-tag="${escapeHtml(u.tag)}" data-search="${escapeHtml(searchBlob)}">`,
+        `  <div class="utt-meta"><span class="ts">${escapeHtml(ts)}</span><strong class="spk">${escapeHtml(u.speaker)}</strong>${badgeHtml}</div>`,
+        `  <p class="utt-text">${escapeHtml(u.text)}</p>`,
+        `</article>`,
+      ].join("\n");
+    })
+    .join("\n");
+
+  const summaryHtml = summary?.markdown?.trim()
+    ? `<section class="panel summary-panel"><h2>${isZh ? "会议纪要" : "Meeting Summary"}</h2><div class="summary-body">${renderSummaryLinesHtml(summary.markdown)}</div></section>`
+    : "";
+
+  const speakerTableHtml =
+    analysis.speakerStats.length > 0
+      ? [
+          `<section class="panel"><h2>${isZh ? "发言占比统计" : "Speaker Breakdown"}</h2>`,
+          `<table><thead><tr><th>${isZh ? "发言人" : "Speaker"}</th><th class="num">${isZh ? "轮次" : "Turns"}</th><th class="num">${isZh ? "字/词数" : "Words"}</th><th class="num">${isZh ? "占比" : "Share"}</th></tr></thead>`,
+          `<tbody>${speakerRowsHtml}</tbody></table></section>`,
+        ].join("")
+      : "";
+
+  // Client filter script strictly avoids innerHTML, eval, and inline event attributes
+  const filterScript = [
+    "(function(){",
+    "  var qEl = document.getElementById('mj-search');",
+    "  var spkEl = document.getElementById('mj-speaker');",
+    "  var tagEl = document.getElementById('mj-tag');",
+    "  var themeBtn = document.getElementById('mj-theme');",
+    "  var printBtn = document.getElementById('mj-print');",
+    "  var countEl = document.getElementById('mj-visible-count');",
+    "  var cards = Array.prototype.slice.call(document.querySelectorAll('.utt-card'));",
+    "  function applyFilter(){",
+    "    var q = (qEl ? qEl.value : '').trim().toLowerCase();",
+    "    var spk = spkEl ? spkEl.value : 'all';",
+    "    var tag = tagEl ? tagEl.value : 'all';",
+    "    var visible = 0;",
+    "    for (var i = 0; i < cards.length; i++) {",
+    "      var c = cards[i];",
+    "      var okSpk = (spk === 'all') || (c.getAttribute('data-speaker') === spk);",
+    "      var okTag = (tag === 'all') || (c.getAttribute('data-tag') === tag);",
+    "      var okQ = !q || (c.getAttribute('data-search') || '').indexOf(q) !== -1;",
+    "      var show = okSpk && okTag && okQ;",
+    "      c.hidden = !show;",
+    "      if (show) visible++;",
+    "    }",
+    "    if (countEl) countEl.textContent = String(visible) + ' / ' + String(cards.length);",
+    "  }",
+    "  if (qEl) qEl.addEventListener('input', applyFilter);",
+    "  if (spkEl) spkEl.addEventListener('change', applyFilter);",
+    "  if (tagEl) tagEl.addEventListener('change', applyFilter);",
+    "  if (themeBtn) themeBtn.addEventListener('click', function(){",
+    "    var root = document.documentElement;",
+    "    var cur = root.getAttribute('data-theme');",
+    "    var next = cur === 'dark' ? 'light' : 'dark';",
+    "    root.setAttribute('data-theme', next);",
+    "  });",
+    "  if (printBtn) printBtn.addEventListener('click', function(){ window.print(); });",
+    "  window.addEventListener('beforeprint', function(){",
+    "    for (var i = 0; i < cards.length; i++) cards[i].hidden = false;",
+    "  });",
+    "  window.addEventListener('afterprint', applyFilter);",
+    "  applyFilter();",
+    "})();",
+  ].join("\n");
+
+  const safeTitle = escapeHtml(meeting.title || "MuteJot Meeting Notes");
+  const brandFooter = isZh
+    ? "由 默记 MuteJot 纯本地离线生成 · 零云端上传"
+    : "Generated 100% locally with MuteJot · Zero Cloud Uploads";
+
+  return `<!DOCTYPE html>
+<html lang="${isZh ? "zh-CN" : "en"}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>${safeTitle} — MuteJot</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f8fafc; --surface: #ffffff; --text: #0f172a; --muted: #475569;
+      --border: #e2e8f0; --accent: #0d9488; --soft: #f0fdfa;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #0b1222; --surface: #111c33; --text: #f1f5f9; --muted: #94a3b8;
+        --border: #1e293b; --accent: #14b8a6; --soft: rgba(20,184,166,0.14);
+      }
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0b1222; --surface: #111c33; --text: #f1f5f9; --muted: #94a3b8;
+      --border: #1e293b; --accent: #14b8a6; --soft: rgba(20,184,166,0.14);
+    }
+    :root[data-theme="light"] { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); line-height: 1.55; }
+    .wrap { max-width: 960px; margin: 0 auto; padding: 24px 18px 48px; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
+    h1 { margin: 0 0 6px; font-size: 24px; line-height: 1.25; }
+    .meta { color: var(--muted); font-size: 13px; }
+    .header-actions { display: flex; gap: 8px; }
+    button, input, select { font: inherit; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); padding: 7px 11px; }
+    button { cursor: pointer; font-weight: 600; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 16px; }
+    .panel h2 { margin: 0 0 12px; font-size: 16px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .toolbar input { flex: 1 1 220px; }
+    .count { font-size: 12px; color: var(--muted); margin-left: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    th.num, td.num { text-align: right; }
+    .utt-card { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; page-break-inside: avoid; }
+    .utt-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 12px; }
+    .ts { font-family: ui-monospace, Consolas, monospace; color: var(--muted); background: var(--soft); padding: 1px 6px; border-radius: 4px; }
+    .utt-text { margin: 0; font-size: 14px; }
+    .tag { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); }
+    .tag-highlight { background: rgba(245,158,11,0.16); border-color: #f59e0b; }
+    .tag-action { background: rgba(16,185,129,0.16); border-color: #10b981; }
+    .tag-decision { background: rgba(14,165,233,0.16); border-color: #0ea5e9; }
+    .tag-question { background: rgba(139,92,246,0.16); border-color: #8b5cf6; }
+    footer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 24px; }
+    @media print {
+      @page { size: A4; margin: 16mm; }
+      body { background: #fff; color: #0f172a; }
+      .header-actions, .toolbar { display: none !important; }
+      .panel { border-color: #cbd5e1; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>${safeTitle}</h1>
+        <div class="meta">${escapeHtml(platformLabel)} · ${escapeHtml(dateLabel)} · ${escapeHtml(durationLabel)} · ${utterances.length} ${isZh ? "条字幕" : "lines"} · ${analysis.totalWords} ${isZh ? "字/词" : "words"}</div>
+      </div>
+      <div class="header-actions">
+        <button id="mj-theme" type="button">${isZh ? "浅/深色" : "Theme"}</button>
+        <button id="mj-print" class="primary" type="button">${isZh ? "打印 / 存 PDF" : "Print / Save PDF"}</button>
+      </div>
+    </header>
+    ${summaryHtml}
+    ${speakerTableHtml}
+    <section class="panel">
+      <h2>${isZh ? "完整逐字稿" : "Transcript"}</h2>
+      <div class="toolbar">
+        <input id="mj-search" type="search" placeholder="${isZh ? "搜索字幕关键词..." : "Search captions..."}">
+        <select id="mj-speaker">
+          <option value="all">${isZh ? "全部发言人" : "All Speakers"}</option>
+          ${speakerOptionsHtml}
+        </select>
+        <select id="mj-tag">
+          <option value="all">${isZh ? "全部标签" : "All Tags"}</option>
+          <option value="highlight">${escapeHtml(getTagLabel("highlight", lang))}</option>
+          <option value="action">${escapeHtml(getTagLabel("action", lang))}</option>
+          <option value="decision">${escapeHtml(getTagLabel("decision", lang))}</option>
+          <option value="question">${escapeHtml(getTagLabel("question", lang))}</option>
+        </select>
+        <span id="mj-visible-count" class="count"></span>
+      </div>
+      <div class="utt-list">
+        ${utteranceCardsHtml || `<p class="meta">${isZh ? "暂无字幕记录。" : "No captions recorded."}</p>`}
+      </div>
+    </section>
+    <footer>${escapeHtml(brandFooter)}</footer>
+  </div>
+  <script>${filterScript}</script>
+</body>
+</html>
+`;
+}

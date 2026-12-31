@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>MuteJot — Local Meeting Vault & Summary Studio</title>
+  <link rel="stylesheet" href="styles/ui.css">
+</head>
+<body class="page-hub">
+  <header class="topbar">
+    <div class="brand">
+      <img src="icons/icon-48.png" alt="MuteJot" width="28" height="28">
+      <div>
+        <div id="hub-brand-title" class="brand-title">MuteJot</div>
+        <div id="hub-brand-sub" class="brand-sub">No-Bot Local Meeting Notes</div>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <span id="hub-live-badge" class="badge"><span class="badge-dot"></span><span id="hub-live-text">Ready · Zero Cloud</span></span>
+      <button id="hub-btn-byok" class="btn btn-sm" type="button">AI Settings</button>
+      <button id="hub-btn-lang" class="btn btn-ghost btn-sm" type="button">中文</button>
+      <button id="hub-btn-theme" class="btn btn-ghost btn-sm" type="button" aria-label="Switch theme">◐ Auto</button>
+    </div>
+  </header>
+
+  <div class="hub-shell">
+    <!-- Left Vault Pane -->
+    <aside class="hub-left">
+      <div class="pane-head">
+        <div class="pane-head-row">
+          <button id="hub-btn-new" class="btn btn-primary btn-sm" type="button">+ Manual Note</button>
+          <button id="hub-btn-demo" class="btn btn-sm" type="button">Load Demo</button>
+          <button id="hub-btn-import" class="btn btn-sm" type="button">Import</button>
+          <input id="hub-file-import" type="file" accept=".srt,.vtt,.txt,.json" hidden>
+        </div>
+        <input id="hub-meeting-search" class="input" type="search" placeholder="Search meetings...">
+        <select id="hub-platform-filter" class="select" aria-label="Filter by source">
+          <option value="all">All Sources</option>
+          <option value="google-meet">Google Meet</option>
+          <option value="microsoft-teams">Microsoft Teams</option>
+          <option value="zoom-web">Zoom Web</option>
+          <option value="manual">Manual Note</option>
+          <option value="imported">Imported</option>
+        </select>
+      </div>
+      <div id="hub-meeting-list" class="pane-scroll meeting-list"></div>
+    </aside>
+
+    <!-- Center Transcript Pane -->
+    <main class="hub-center">
+      <div class="pane-head">
+        <div class="pane-head-row">
+          <input id="hub-title-input" class="title-input" type="text" placeholder="Meeting title" aria-label="Meeting title">
+          <button id="hub-btn-delete" class="btn btn-sm" type="button">Delete</button>
+        </div>
+        <div id="hub-meeting-meta" class="stats-row" style="margin-bottom: 0;"></div>
+        <div class="pane-head-row">
+          <input id="hub-utt-search" class="input" style="flex: 1 1 160px;" type="search" placeholder="Filter captions by keyword...">
+          <select id="hub-speaker-filter" class="select" style="width: 140px;" aria-label="Filter by speaker">
+            <option value="all">All Speakers</option>
+          </select>
+          <select id="hub-tag-filter" class="select" style="width: 118px;" aria-label="Filter by tag">
+            <option value="all">All Tags</option>
+            <option value="highlight">⭐ Highlight</option>
+            <option value="action">✅ Action</option>
+            <option value="decision">📌 Decision</option>
+            <option value="question">❓ Question</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="hub-transcript-list" class="pane-scroll"></div>
+
+      <div class="sidebar-footer">
+        <form id="hub-note-form" novalidate>
+          <div class="note-form-row">
+            <input id="hub-note-speaker" class="input" style="width: 130px;" type="text" maxlength="60" placeholder="Speaker (e.g. You)">
+            <input id="hub-note-text" class="input" style="flex: 1;" type="text" required minlength="2" maxlength="1000" data-error="hub-note-error" placeholder="Jot a quick note, decision, or action item...">
+            <select id="hub-note-tag" class="select" style="width: 100px;" aria-label="Tag">
+              <option value="none">Note</option>
+              <option value="highlight">⭐</option>
+              <option value="action">✅</option>
+              <option value="decision">📌</option>
+              <option value="question">❓</option>
+            </select>
+            <button id="hub-note-submit" class="btn btn-primary" type="submit">Add Line</button>
+          </div>
+          <div id="hub-note-error" class="field-error">Please enter at least 2 characters before adding a note.</div>
+        </form>
+      </div>
+    </main>
+
+    <!-- Right Summary & Export Studio -->
+    <section class="hub-right">
+      <div class="pane-head">
+        <div id="hub-export-label" class="section-label" style="margin-bottom: 0;">Offline Export</div>
+        <div class="export-bar">
+          <button id="exp-copy-md" class="btn btn-sm" type="button">Copy MD</button>
+          <button id="exp-md" class="btn btn-sm" type="button">.md</button>
+          <button id="exp-docx" class="btn btn-sm" type="button">Word (.docx)</button>
+          <button id="exp-srt" class="btn btn-sm" type="button">.srt</button>
+          <button id="exp-vtt" class="btn btn-sm" type="button">.vtt</button>
+          <button id="exp-html" class="btn btn-sm" type="button">HTML / PDF</button>
+          <button id="exp-backup" class="btn btn-sm" type="button">.json</button>
+        </div>
+
+        <div class="summary-controls">
+          <select id="sum-mode" class="select" style="flex: 1 1 150px;" aria-label="Summary engine">
+            <option value="offline">Offline Instant (Zero API)</option>
+            <option value="byok">BYOK AI (Direct)</option>
+          </select>
+          <select id="sum-template" class="select" style="flex: 1 1 150px;" aria-label="Summary template"></select>
+          <button id="sum-generate" class="btn btn-primary" type="button">Generate Summary</button>
+        </div>
+      </div>
+
+      <div class="pane-scroll">
+        <div id="hub-speaker-stats" class="speaker-bars"></div>
+        <div id="hub-summary-output" class="summary-output"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Native Modal Dialog: Confirm Delete (No redundant role="dialog" / aria-modal) -->
+  <dialog id="dlg-delete">
+    <h2 id="dlg-delete-title">Delete this meeting locally?</h2>
+    <p id="dlg-delete-body">All saved captions and summaries for this meeting will be permanently removed from your device.</p>
+    <div class="dialog-actions">
+      <button id="dlg-delete-cancel" class="btn" type="button">Cancel</button>
+      <button id="dlg-delete-confirm" class="btn btn-danger" type="button">Delete Permanently</button>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog: Optional BYOK AI Settings (No redundant role="dialog" / aria-modal) -->
+  <dialog id="dlg-byok">
+    <h2 id="dlg-byok-title">Optional BYOK AI Settings</h2>
+    <div id="dlg-byok-privacy" class="privacy-callout"></div>
+    <form id="byok-form" novalidate>
+      <div class="field">
+        <label id="lbl-byok-provider" for="byok-provider">AI Provider</label>
+        <select id="byok-provider" class="select">
+          <option value="openai">OpenAI / Compatible (DeepSeek, Groq, OpenRouter)</option>
+          <option value="anthropic">Anthropic Claude</option>
+          <option value="gemini">Google Gemini</option>
+          <option value="ollama">Local Ollama (127.0.0.1:11434)</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label id="lbl-byok-baseurl" for="byok-baseurl">Endpoint Base URL</label>
+        <span id="hint-byok-baseurl" class="field-hint">Cloud API base URL or local Ollama address.</span>
+        <input id="byok-baseurl" class="input" type="url" required aria-describedby="hint-byok-baseurl" data-error="err-byok-baseurl" placeholder="api.openai.com/v1">
+        <div id="err-byok-baseurl" class="field-error">Enter a valid secure API base URL or local Ollama address.</div>
+      </div>
+
+      <div class="field">
+        <label id="lbl-byok-model" for="byok-model">Model Name</label>
+        <input id="byok-model" class="input" type="text" required minlength="2" maxlength="120" data-error="err-byok-model" placeholder="gpt-4o-mini">
+        <div id="err-byok-model" class="field-error">Enter a valid model name.</div>
+      </div>
+
+      <div class="field">
+        <label id="lbl-byok-apikey" for="byok-apikey">API Key (leave blank for Ollama)</label>
+        <span id="byok-key-status" class="field-hint"></span>
+        <div class="note-form-row">
+          <input id="byok-apikey" class="input" type="password" autocomplete="off" placeholder="sk-...">
+          <button id="btn-clear-key" class="btn btn-sm" type="button">Clear Key</button>
+        </div>
+      </div>
+
+      <div class="dialog-actions">
+        <button id="dlg-byok-cancel" class="btn" type="button">Cancel</button>
+        <button id="dlg-byok-save" class="btn btn-primary" type="submit">Save Settings</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="hub-toast" class="toast-bar" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="hub.js"></script>
+</body>
+</html>

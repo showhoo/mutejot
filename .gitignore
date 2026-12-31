@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-tests/
+dist-firefox/
+dist-chromium/
+dist-extension/
+.DS_Store
+Thumbs.db
+*.log

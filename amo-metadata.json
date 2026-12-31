@@ -1,0 +1,57 @@
+{
+  "slug": "mutejot",
+  "categories": {
+    "firefox": [
+      "alerts-updates",
+      "privacy-security"
+    ],
+    "android": [
+      "alerts-updates",
+      "privacy-security"
+    ]
+  },
+  "tags": [
+    "privacy",
+    "dark mode"
+  ],
+  "name": {
+    "en-US": "MuteJot — No-Bot Local Meeting Notes",
+    "zh-CN": "默记 MuteJot — 免机器人本地会议记字幕与纪要"
+  },
+  "summary": {
+    "en-US": "No bot joins your call. Quietly save live meeting captions on your computer and turn them into clear summaries & action items in one click — 100% locally, with free Word (.docx), Markdown, SRT/VTT & PDF export.",
+    "zh-CN": "不拉机器人进会议室！悄悄在本地保存 Google Meet、Microsoft Teams 和 Zoom 实时字幕，一键生成清晰纪要与待办清单，全程不上传云端，免费导出 Word、Markdown、字幕和 PDF。"
+  },
+  "homepage": {
+    "en-US": "https://isot.si/mutejot/",
+    "zh-CN": "https://isot.si/zh/mutejot/"
+  },
+  "support_url": {
+    "en-US": "https://github.com/showhoo/mutejot/issues",
+    "zh-CN": "https://github.com/showhoo/mutejot/issues"
+  },
+  "support_email": {
+    "en-US": "hello@isot.si",
+    "zh-CN": "hello@isot.si"
+  },
+  "version": {
+    "license": "MIT",
+    "approval_notes": "Reviewer notes — MuteJot 0.1.0 (mutejot@isot.si).\n\n1. Reproducible Unminified Build From Source:\nAll extension scripts inside dist-firefox/ (background.js, popup.js, sidebar.js, hub.js, caption-observer.js) are bundled by esbuild with `minify: false` and `keepNames: true` so every file is 100% human-readable and maps cleanly back to src/. Zero runtime npm dependencies and zero native/Python binaries.\nTo reproduce dist-extension/mutejot-firefox-0.1.0.xpi on Linux/macOS/Windows with Node.js >= 22.0.0:\n  npm ci\n  npm run build\n(Or run `npm run check` to execute strict typecheck, build, all unit/security/Headless Chrome CDP E2E tests, static AMO compliance gate, and deterministic XPI packaging.)\nSee AMO-REVIEWER-NOTES.md and BUILD.md in the source archive for exact mapping.\n\n2. 30-Second Offline Functional Testing (No Live Meeting Required!):\n• Install mutejot-firefox-0.1.0.xpi in Firefox 140+ (or Firefox for Android 142+).\n• Click the MuteJot toolbar icon -> click Meeting Vault (hub.html).\n• Click Load Demo (or Import any .srt / .vtt / .txt transcript) to populate a realistic meeting immediately.\n• Filter captions by speaker/tag/keyword, click ⭐/✅/📌/❓ tags, add a manual note line, and click Generate Summary (100% offline default, zero network calls).\n• Click Copy MD, .md, Word (.docx), .srt, .vtt, HTML / PDF, and .json to verify all 5 zero-dependency offline exporters.\n• Optional live test: open Google Meet, Teams Web, or Zoom Web and turn on native CC captions; observe the isolated Closed Shadow DOM control pill and live sidebar stream.\n\n3. Privacy, Minimal Permissions & Optional BYOK:\n• Declares `data_collection_permissions: { required: [\"none\"] }`. Zero telemetry, zero analytics, zero cloud accounts, zero proxy servers.\n• Zero eval(), zero new Function(), zero innerHTML/outerHTML/insertAdjacentHTML/document.write, zero remote CDN scripts.\n• Minimal permissions (`storage`, `unlimitedStorage`, `tabs`): NO `downloads` permission (all exports use local Blob URL `<a download>`), NO `<all_urls>` in `host_permissions` (strictly scoped to meet.google.com, teams.microsoft.com, teams.live.com, *.zoom.us, app.zoom.us).\n• Optional BYOK AI endpoints are strictly in `optional_host_permissions`, never requested unless the user explicitly configures an endpoint and clicks Generate Summary in BYOK mode (calling `permissions.request` synchronously on click for that single origin only). API keys stay strictly in `storage.local`, masked in UI, and are never exported.",
+    "release_notes": {
+      "en-US": "• Initial public release of MuteJot v0.1.0 (mutejot@isot.si) for Firefox 140+ (Desktop & Android 142+).\n• No-bot live caption capture for Google Meet, Microsoft Teams Web, and Zoom Web with Closed Shadow DOM control pill and streaming caption deduplication.\n• Built-in 100% offline instant summary engine (decisions, action items, highlights, open questions, speaker share) plus optional direct BYOK AI (OpenAI/compatible, Anthropic Claude, Google Gemini, local Ollama) gated by on-demand single-origin permission requests.\n• Five zero-dependency offline exporters: Markdown (.md + 1-click Copy), native Word (.docx), SRT & WebVTT subtitles, self-contained interactive HTML / A4 Print PDF, and portable .mutejot.json backup & import.",
+      "zh-CN": "• 默记 MuteJot v0.1.0（mutejot@isot.si）首个公开发布版，支持 Firefox 140+ 桌面端与 Android 142+。\n• 免机器人三平台实时字幕采集：支持 Google Meet、Microsoft Teams 网页版与 Zoom 网页版，内置无样式污染悬浮胶囊与流式字幕去重归并。\n• 双模会议纪要：默认自带 100% 离线提取式纪要（免联网免 Key 自动提炼决策、待办清单、标星重点与发言占比），也支持可选 BYOK 直连 OpenAI / Claude / Gemini / 本地 Ollama。\n• 5 种零依赖纯本地导出：Markdown、原生 Word (.docx)、SRT/VTT 字幕、交互式单文件 HTML / A4 打印 PDF 与安全 JSON 备份。"
+    },
+    "compatibility": [
+      "firefox",
+      "android"
+    ]
+  },
+  "description": {
+    "en-US": "Tired of awkward AI bots joining your client meetings, announcing themselves in chat, and uploading private conversations to third-party servers? MuteJot quietly saves your live meeting captions right on your own computer and turns them into clear summaries and action items in one click — with no bot in the room and no account required.\n\nWhether you are on Google Meet, Microsoft Teams, or Zoom in your browser, just turn on native captions (CC) and focus on the conversation while MuteJot organizes everything privately in the background.\n\nWhy Teams & Individuals Choose MuteJot\n• Zero Bots, Zero Awkwardness: Nobody else sees a recording bot join the call. MuteJot reads the live captions already displayed in your browser tab and merges rolling caption updates cleanly by speaker.\n• Instant 100% Offline Summaries (No API Key Needed): Click Generate Summary to extract key decisions, action items with owners and deadlines, starred highlights, open questions, and speaker talk-share — completely offline with zero network calls.\n• Optional Bring-Your-Own-Key (BYOK) AI & Local Ollama: Want LLM rewrites? Optionally connect your own OpenAI (or DeepSeek/Groq/OpenRouter), Anthropic Claude, Google Gemini, or local Ollama directly from your browser. Your key stays strictly on your device and never passes through any third-party proxy.\n• Mark Key Moments During the Call: Use the compact floating pill on the call (or Alt+Shift+H) to star highlights and flag action items on the fly, or open the Live Sidebar to search and jot quick notes.\n• Five Free Offline Exports: Export clean Markdown (.md + 1-click copy for Notion/Obsidian), native Microsoft Word (.docx) with speaker tables, standard .srt / .vtt subtitles, interactive single-file HTML (prints cleanly to A4 PDF), or a portable .mutejot.json backup.\n\nTry It Offline in 5 Seconds\nOpen the Meeting Vault and click Load Demo — or import any existing .srt, .vtt, or .txt transcript — to test summaries and Word/Markdown exports immediately.\n\nPrivacy & MIT Open Source\n• All transcripts and summaries stay in your browser's local storage on your device. Zero cloud accounts, zero telemetry, zero watermarks.\n• Product Page: https://isot.si/mutejot/\n• Privacy Policy: https://isot.si/mutejot/privacy/\n• GitHub: https://github.com/showhoo/mutejot",
+    "zh-CN": "不想开客户会或内部讨论时，突然冒出一个「AI 录制机器人」闯进会议室、还把整场录音传到别人云端服务器？用默记 MuteJot，不需要拉任何机器人进会，就能悄悄把实时字幕保存在自己电脑上，会后一键生成清晰纪要和待办清单。\n\n在浏览器里使用 Google Meet、Microsoft Teams 或 Zoom 开会时，只需打开会议自带的 CC 字幕，剩下的记录、去重、归类都交给默记在本地静默完成。\n\n为什么大家更放心用默记\n• 真·免机器人、零打扰：不会有陌生机器人加入参会人列表，也不会在聊天框刷屏；自动合并滚动刷新的实时字幕，按发言人整理得清清楚楚。\n• 默认 100% 离线出纪要，免注册免 API Key：点一下「一键生成纪要」，不联网也能自动提炼已定决策、带负责人的待办清单、标星重点、待确认问题和发言占比表。\n• 可选直连自己的大模型或本地 Ollama：需要更深度改写时，可选填入自己的 OpenAI（兼容 DeepSeek / Groq / OpenRouter）、Claude、Gemini 或本机 Ollama，由浏览器直接请求，无任何中转服务器，API Key 仅存本机绝不导出。\n• 会中随手标重点、记待办：会议页右下角自带可收起的轻量悬浮胶囊（也支持快捷键 Alt+Shift+H），随手一键标星重点、记待办，或在侧边栏实时搜索与补充笔记。\n• 5 种常用格式免费离线导出：一键导出原生 Word（.docx，含发言统计表）、Markdown（含一键复制到飞书 / Notion / Obsidian）、标准 .srt / .vtt 字幕、自带搜索筛选的单文件网页（可整齐打印 A4 PDF）以及本地 JSON 备份。\n\n不用开会也能 5 秒体验\n点击扩展图标进入「全部会议库」，点「加载演示」或导入任意 .srt / .vtt / .txt 逐字稿，立刻体验离线纪要与 Word / Markdown 导出。\n\n隐私承诺与 MIT 开源\n• 所有字幕和纪要只保存在你的本地浏览器里，零账号、零遥测、零水印，兼容 Firefox 140+ 桌面端与 Android 142+。\n• 产品主页：https://isot.si/zh/mutejot/\n• 隐私政策：https://isot.si/zh/mutejot/privacy/\n• GitHub 仓库：https://github.com/showhoo/mutejot"
+  },
+  "privacy_policy": {
+    "en-US": "MuteJot runs locally on your device by default and collects zero personal data, telemetry, or analytics. Live captions from Google Meet, Microsoft Teams Web, and Zoom Web are stored exclusively in your browser's local IndexedDB vault and never leave your computer unless you explicitly configure and trigger the optional Bring-Your-Own-Key (BYOK) AI summary feature—which connects directly from your browser to the provider endpoint you choose after you approve that single host permission. API keys are kept strictly in local browser storage and are never included in exports or logs. Full policy: https://isot.si/mutejot/privacy/",
+    "zh-CN": "默记 MuteJot 默认 100% 在你的本地设备上运行，零遥测、零统计、不收集任何个人数据。来自 Google Meet、Microsoft Teams 网页版和 Zoom 网页版的实时字幕仅保存在你浏览器的本地 IndexedDB 中，绝不上传至开发者或任何第三方云端；仅当你主动配置并点击可选的 BYOK 大模型纪要时，扩展才会请求对应单一接口域名权限并直连你指定的服务商（或本地 Ollama）。API Key 仅存本机浏览器存储，绝不出现在导出文件或日志中。完整隐私政策：https://isot.si/mutejot/privacy/"
+  }
+}

@@ -117,6 +117,9 @@ let selectedMeetingId: string | null = null;
 let selectedBundle: MeetingBundle | null = null;
 let activeState: ActiveSessionState | null = null;
 
+const HUB_TRANSCRIPT_PAGE_SIZE = 200;
+let hubVisibleLimit = HUB_TRANSCRIPT_PAGE_SIZE;
+let uttSearchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let meetingSearchQuery = "";
 let platformFilter: MeetingPlatform | "all" = "all";
 let uttSearchQuery = "";
@@ -462,9 +465,14 @@ function clearMeetingFilters(): void {
 }
 
 function clearTranscriptFilters(): void {
+  if (uttSearchDebounceTimer) {
+    clearTimeout(uttSearchDebounceTimer);
+    uttSearchDebounceTimer = null;
+  }
   uttSearchQuery = "";
   speakerFilter = "all";
   tagFilter = "all";
+  hubVisibleLimit = HUB_TRANSCRIPT_PAGE_SIZE;
   uttSearchInput.value = "";
   speakerFilterSelect.value = "all";
   tagFilterSelect.value = "all";
@@ -816,7 +824,18 @@ function renderSelectedMeeting(): void {
       );
     }
   } else {
-    for (const u of visibleUtterances) {
+    if (editingUtteranceId) {
+      const editIdx = visibleUtterances.findIndex((item) => item.id === editingUtteranceId);
+      if (editIdx >= hubVisibleLimit) {
+        hubVisibleLimit = editIdx + 20;
+      }
+    }
+    const renderedSlice =
+      visibleUtterances.length > hubVisibleLimit
+        ? visibleUtterances.slice(0, hubVisibleLimit)
+        : visibleUtterances;
+    const frag = document.createDocumentFragment();
+    for (const u of renderedSlice) {
       const tagSpecs: Array<{ tag: Exclude<UtteranceTag, "none">; icon: string }> = [
         { tag: "highlight", icon: "⭐" },
         { tag: "action", icon: "✅" },
@@ -969,8 +988,30 @@ function renderSelectedMeeting(): void {
         ),
         bodyNode,
       );
-      transcriptListEl.appendChild(card);
+      frag.appendChild(card);
     }
+    const remaining = visibleUtterances.length - renderedSlice.length;
+    if (remaining > 0) {
+      frag.appendChild(
+        el(
+          "div",
+          { className: "load-more-row" },
+          el("button", {
+            type: "button",
+            className: "btn btn-sm load-more-btn",
+            dataset: { action: "load-more" },
+            text: t(currentLang, "loadMoreCaptions").replace("{count}", String(remaining)),
+            on: {
+              click: () => {
+                hubVisibleLimit += HUB_TRANSCRIPT_PAGE_SIZE;
+                renderSelectedMeeting();
+              },
+            },
+          }),
+        ),
+      );
+    }
+    transcriptListEl.appendChild(frag);
   }
 
   // Speaker share bars (with quick batch rename button per speaker)
@@ -1048,10 +1089,15 @@ async function selectMeeting(
   selectedMeetingId = meetingId;
 
   if (switchingMeeting || !options.preserveFilters) {
+    if (uttSearchDebounceTimer) {
+      clearTimeout(uttSearchDebounceTimer);
+      uttSearchDebounceTimer = null;
+    }
     editingUtteranceId = null;
     speakerFilter = "all";
     tagFilter = "all";
     uttSearchQuery = "";
+    hubVisibleLimit = HUB_TRANSCRIPT_PAGE_SIZE;
     uttSearchInput.value = "";
     tagFilterSelect.value = "all";
   }
@@ -1529,16 +1575,31 @@ platformFilterSelect.addEventListener("change", () => {
 
 uttSearchInput.addEventListener("input", () => {
   uttSearchQuery = uttSearchInput.value;
-  renderSelectedMeeting();
+  hubVisibleLimit = HUB_TRANSCRIPT_PAGE_SIZE;
+  if (uttSearchDebounceTimer) {
+    clearTimeout(uttSearchDebounceTimer);
+    uttSearchDebounceTimer = null;
+  }
+  const totalCount = selectedBundle?.utterances.length ?? 0;
+  if (totalCount > 500) {
+    uttSearchDebounceTimer = setTimeout(() => {
+      uttSearchDebounceTimer = null;
+      renderSelectedMeeting();
+    }, 60);
+  } else {
+    renderSelectedMeeting();
+  }
 });
 
 speakerFilterSelect.addEventListener("change", () => {
   speakerFilter = speakerFilterSelect.value;
+  hubVisibleLimit = HUB_TRANSCRIPT_PAGE_SIZE;
   renderSelectedMeeting();
 });
 
 tagFilterSelect.addEventListener("change", () => {
   tagFilter = tagFilterSelect.value as UtteranceTag | "all";
+  hubVisibleLimit = HUB_TRANSCRIPT_PAGE_SIZE;
   renderSelectedMeeting();
 });
 

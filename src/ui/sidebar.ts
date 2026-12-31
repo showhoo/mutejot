@@ -60,6 +60,9 @@ let activeState: ActiveSessionState = {
   startedAt: null,
   hudVisible: true,
 };
+const SIDEBAR_TRANSCRIPT_WINDOW = 150;
+let sidebarVisibleWindow = SIDEBAR_TRANSCRIPT_WINDOW;
+let sidebarSearchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let currentMeeting: MeetingRecord | null = null;
 let utterances: UtteranceRecord[] = [];
 let selectedTagFilter: UtteranceTag | "all" = "all";
@@ -155,8 +158,13 @@ function hasActiveFilters(): boolean {
 }
 
 function clearAllFilters(): void {
+  if (sidebarSearchDebounceTimer) {
+    clearTimeout(sidebarSearchDebounceTimer);
+    sidebarSearchDebounceTimer = null;
+  }
   searchQuery = "";
   selectedTagFilter = "all";
+  sidebarVisibleWindow = SIDEBAR_TRANSCRIPT_WINDOW;
   searchInput.value = "";
   render();
 }
@@ -214,7 +222,31 @@ function renderTranscript(autoScrollIfAtBottom = false): void {
     return;
   }
 
-  for (const u of visible) {
+  const omittedEarlier = Math.max(0, visible.length - sidebarVisibleWindow);
+  const renderedSlice = omittedEarlier > 0 ? visible.slice(omittedEarlier) : visible;
+  const frag = document.createDocumentFragment();
+  if (omittedEarlier > 0) {
+    frag.appendChild(
+      el(
+        "div",
+        { className: "load-more-row" },
+        el("button", {
+          type: "button",
+          className: "btn btn-sm load-more-btn",
+          dataset: { action: "load-earlier" },
+          text: t(currentLang, "loadEarlierCaptions").replace("{count}", String(omittedEarlier)),
+          on: {
+            click: () => {
+              sidebarVisibleWindow += SIDEBAR_TRANSCRIPT_WINDOW;
+              renderTranscript(false);
+            },
+          },
+        }),
+      ),
+    );
+  }
+
+  for (const u of renderedSlice) {
     const tagButtons: Array<{ tag: Exclude<UtteranceTag, "none">; icon: string }> = [
       { tag: "highlight", icon: "⭐" },
       { tag: "action", icon: "✅" },
@@ -259,8 +291,9 @@ function renderTranscript(autoScrollIfAtBottom = false): void {
       ),
       el("p", { className: "utterance-text", text: u.text }),
     );
-    transcriptEl.appendChild(card);
+    frag.appendChild(card);
   }
+  transcriptEl.appendChild(frag);
 
   if (autoScrollIfAtBottom && wasNearBottom) {
     transcriptEl.scrollTop = transcriptEl.scrollHeight;
@@ -426,7 +459,19 @@ btnClearFilters.addEventListener("click", clearAllFilters);
 
 searchInput.addEventListener("input", () => {
   searchQuery = searchInput.value;
-  renderTranscript();
+  sidebarVisibleWindow = SIDEBAR_TRANSCRIPT_WINDOW;
+  if (sidebarSearchDebounceTimer) {
+    clearTimeout(sidebarSearchDebounceTimer);
+    sidebarSearchDebounceTimer = null;
+  }
+  if (utterances.length > 500) {
+    sidebarSearchDebounceTimer = setTimeout(() => {
+      sidebarSearchDebounceTimer = null;
+      renderTranscript();
+    }, 60);
+  } else {
+    renderTranscript();
+  }
 });
 
 noteInput.addEventListener("input", () => {

@@ -283,6 +283,8 @@ const STRINGS: Record<UiLanguage, Record<string, string>> = {
     hudTurnOnCc: "Turn on CC",
     hudMinimize: "Minimize MuteJot pill",
     hudExpand: "Expand MuteJot pill",
+    loadMoreCaptions: "Show more captions ({count} remaining)",
+    loadEarlierCaptions: "Show earlier captions ({count} more)",
   },
   "zh-CN": {
     brandName: "默记 MuteJot",
@@ -436,6 +438,8 @@ const STRINGS: Record<UiLanguage, Record<string, string>> = {
     hudTurnOnCc: "请开 CC 字幕",
     hudMinimize: "收起默记悬浮胶囊",
     hudExpand: "展开默记悬浮胶囊",
+    loadMoreCaptions: "加载更多字幕（剩余 {count} 条）",
+    loadEarlierCaptions: "查看更早字幕（还有 {count} 条）",
   },
 };
 

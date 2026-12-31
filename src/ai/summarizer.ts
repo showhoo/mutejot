@@ -277,6 +277,27 @@ function buildSpeakerShareMarkdown(stats: readonly SpeakerStat[], isZh: boolean)
   return lines;
 }
 
+const MAX_SUMMARY_ITEMS_PER_SECTION = 40;
+
+function capSummaryItems<T>(
+  items: readonly T[],
+  maxItems = MAX_SUMMARY_ITEMS_PER_SECTION,
+): { shown: T[]; omitted: number } {
+  if (items.length <= maxItems) {
+    return { shown: items.slice(), omitted: 0 };
+  }
+  return {
+    shown: items.slice(0, maxItems),
+    omitted: items.length - maxItems,
+  };
+}
+
+function formatOverflowBullet(omitted: number, isZh: boolean): string {
+  return isZh
+    ? `- *… 另有 ${omitted} 条匹配项（可在完整字幕中按标签筛选查看）*`
+    : `- *… and ${omitted} more items (filter by tag in the full transcript to view all)*`;
+}
+
 /**
  * Generates a structured Markdown meeting summary 100% offline with zero network calls or API keys.
  */
@@ -315,26 +336,32 @@ export function generateOfflineSummary(
       );
       if (analysis.decisions.length > 0) {
         lines.push("## 已确认决策");
-        for (const d of analysis.decisions) {
+        const { shown, omitted } = capSummaryItems(analysis.decisions);
+        for (const d of shown) {
           lines.push(`- **${d.speaker}** (${formatRelativeTime(d.relativeSec)}): ${d.text}`);
         }
+        if (omitted > 0) lines.push(formatOverflowBullet(omitted, true));
         lines.push("");
       }
       lines.push("## 下一步行动项");
       if (analysis.actions.length > 0) {
-        for (const a of analysis.actions) {
+        const { shown, omitted } = capSummaryItems(analysis.actions);
+        for (const a of shown) {
           const due = a.deadline ? ` *(时间：${a.deadline})*` : "";
           lines.push(`- [ ] **${a.speaker}**: ${a.text}${due}`);
         }
+        if (omitted > 0) lines.push(formatOverflowBullet(omitted, true));
       } else {
         lines.push("- [ ] 本次沟通未检测到明确待办，如有遗漏请直接回复补充。");
       }
       lines.push("");
       if (analysis.questions.length > 0) {
         lines.push("## 待确认问题");
-        for (const q of analysis.questions) {
+        const { shown, omitted } = capSummaryItems(analysis.questions);
+        for (const q of shown) {
           lines.push(`- **${q.speaker}**: ${q.text}`);
         }
+        if (omitted > 0) lines.push(formatOverflowBullet(omitted, true));
         lines.push("");
       }
       lines.push("如有任何需要补充或调整的地方，欢迎随时回复。", "", "祝好！");
@@ -347,26 +374,32 @@ export function generateOfflineSummary(
       );
       if (analysis.decisions.length > 0) {
         lines.push("## Key Decisions");
-        for (const d of analysis.decisions) {
+        const { shown, omitted } = capSummaryItems(analysis.decisions);
+        for (const d of shown) {
           lines.push(`- **${d.speaker}** (${formatRelativeTime(d.relativeSec)}): ${d.text}`);
         }
+        if (omitted > 0) lines.push(formatOverflowBullet(omitted, false));
         lines.push("");
       }
       lines.push("## Action Items");
       if (analysis.actions.length > 0) {
-        for (const a of analysis.actions) {
+        const { shown, omitted } = capSummaryItems(analysis.actions);
+        for (const a of shown) {
           const due = a.deadline ? ` *(Due: ${a.deadline})*` : "";
           lines.push(`- [ ] **${a.speaker}**: ${a.text}${due}`);
         }
+        if (omitted > 0) lines.push(formatOverflowBullet(omitted, false));
       } else {
         lines.push("- [ ] No explicit action items detected — reply if anything should be tracked.");
       }
       lines.push("");
       if (analysis.questions.length > 0) {
         lines.push("## Open Questions");
-        for (const q of analysis.questions) {
+        const { shown, omitted } = capSummaryItems(analysis.questions);
+        for (const q of shown) {
           lines.push(`- **${q.speaker}**: ${q.text}`);
         }
+        if (omitted > 0) lines.push(formatOverflowBullet(omitted, false));
         lines.push("");
       }
       lines.push("Please reply if anything needs adjustment.", "", "Best regards,");
@@ -406,10 +439,12 @@ export function generateOfflineSummary(
   const renderActionsSection = () => {
     lines.push(isZh ? "## 行动项与待办清单" : "## Action Items & Owners", "");
     if (analysis.actions.length > 0) {
-      for (const a of analysis.actions) {
+      const { shown, omitted } = capSummaryItems(analysis.actions);
+      for (const a of shown) {
         const due = a.deadline ? (isZh ? ` — *截止：${a.deadline}*` : ` — *Due: ${a.deadline}*`) : "";
         lines.push(`- [ ] **${a.speaker}** \`${formatRelativeTime(a.relativeSec)}\`: ${a.text}${due}`);
       }
+      if (omitted > 0) lines.push(formatOverflowBullet(omitted, isZh));
     } else {
       lines.push(
         isZh
@@ -431,9 +466,11 @@ export function generateOfflineSummary(
           : "## Key Decisions";
     lines.push(title, "");
     if (analysis.decisions.length > 0) {
-      for (const d of analysis.decisions) {
+      const { shown, omitted } = capSummaryItems(analysis.decisions);
+      for (const d of shown) {
         lines.push(`- **${d.speaker}** \`${formatRelativeTime(d.relativeSec)}\`: ${d.text}`);
       }
+      if (omitted > 0) lines.push(formatOverflowBullet(omitted, isZh));
     } else {
       lines.push(
         isZh
@@ -454,13 +491,15 @@ export function generateOfflineSummary(
           ? "## 标星重点"
           : "## Highlights";
     lines.push(title, "");
-    const items =
+    const rawItems =
       analysis.highlights.length > 0
         ? analysis.highlights
         : utterances.slice(0, Math.min(3, utterances.length));
-    for (const h of items) {
+    const { shown, omitted } = capSummaryItems(rawItems);
+    for (const h of shown) {
       lines.push(`- **${h.speaker}** \`${formatRelativeTime(h.relativeSec)}\`: ${h.text}`);
     }
+    if (omitted > 0) lines.push(formatOverflowBullet(omitted, isZh));
     lines.push("");
   };
 
@@ -475,9 +514,11 @@ export function generateOfflineSummary(
           : "## Open Questions";
     lines.push(title, "");
     if (analysis.questions.length > 0) {
-      for (const q of analysis.questions) {
+      const { shown, omitted } = capSummaryItems(analysis.questions);
+      for (const q of shown) {
         lines.push(`- **${q.speaker}** \`${formatRelativeTime(q.relativeSec)}\`: ${q.text}`);
       }
+      if (omitted > 0) lines.push(formatOverflowBullet(omitted, isZh));
     } else {
       lines.push(isZh ? "- 暂无遗留未决问题。" : "- No unresolved questions detected.");
     }

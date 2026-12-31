@@ -700,6 +700,12 @@ body.page-popup {
   margin-top: 14px;
 }
 
+.load-more-row {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0;
+}
+
 .filter-status-bar {
   display: flex;
   align-items: center;

@@ -1434,3 +1434,45 @@ test("Stress/Fuzz 7: platform-adapters hostile DOM (nested text, duplicate/null/
     assert.equal(res.captions[0]!.text, normalizeCaptionText(payload));
   }
 });
+
+test("Stress/Fuzz 8: 10,000-line offline summary caps section output cleanly and completes fast", () => {
+  const now = 1_760_000_000_000;
+  const utterances: UtteranceRecord[] = Array.from({ length: 10_000 }, (_, i) => ({
+    id: `utt_sum10k_${i}`,
+    meetingId: "mtg_sum10k",
+    speaker: i % 2 === 0 ? "Alice" : "张总",
+    text:
+      i % 2 === 0
+        ? `Turn ${i}: We decided to ship step ${i}. Action: Alice will verify item ${i} before Friday.`
+        : `第 ${i} 条：确认由张总在周五前完成部署方案？`,
+    timestampMs: now + i * 2000,
+    relativeSec: i * 2,
+    tag: i % 5 === 0 ? "highlight" : "none",
+    pinned: i % 5 === 0,
+  }));
+  const meeting: MeetingRecord = {
+    id: "mtg_sum10k",
+    title: "10k Summary Perf Test",
+    platform: "google-meet",
+    url: "",
+    startedAt: now,
+    endedAt: now + 20_000_000,
+    language: "en",
+    participants: ["Alice", "张总"],
+    utteranceCount: utterances.length,
+    wordCount: 200_000,
+    tags: ["highlight"],
+    status: "ended",
+  };
+
+  const t0 = performance.now();
+  const enMd = generateOfflineSummary(meeting, utterances, "executive", "en");
+  const zhMd = generateOfflineSummary(meeting, utterances, "followup-email", "zh-CN");
+  const elapsed = performance.now() - t0;
+
+  assert.ok(elapsed < 600, `10k offline summaries took ${elapsed.toFixed(1)}ms (>600ms)`);
+  assert.ok(enMd.length < 40_000, `EN summary unexpectedly huge: ${enMd.length} chars`);
+  assert.ok(zhMd.length < 40_000, `ZH email summary unexpectedly huge: ${zhMd.length} chars`);
+  assert.equal(enMd.includes("more items"), true, "EN summary should note omitted overflow items");
+  assert.equal(zhMd.includes("另有"), true, "ZH summary should note omitted overflow items");
+});

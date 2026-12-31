@@ -47,7 +47,7 @@ Every export runs locally inside your browser with zero cloud uploads and zero `
 
 ## Technical Architecture & Privacy Guarantees
 
-- **Minimal Permissions**: Declares only `storage`, `unlimitedStorage`, and `tabs` (plus `sidePanel` on Chromium). **Zero `downloads` permission** (exports via Blob `<a download>`) and **zero `<all_urls>` in `host_permissions`** (strictly scoped to `meet.google.com`, `teams.microsoft.com`, `teams.live.com`, `*.zoom.us`, and `app.zoom.us`).
+- **Minimal Permissions**: Declares only `storage`, `unlimitedStorage`, and `tabs` (plus `sidePanel` on Chromium). **Zero `downloads` permission** (exports via Blob `<a download>`) and **zero `<all_urls>` in `host_permissions`** (strictly scoped to `meet.google.com`, `teams.microsoft.com`, `teams.cloud.microsoft`, `teams.live.com`, `*.zoom.us`, and `app.zoom.us`).
 - **On-Demand BYOK Permissions**: AI endpoints live strictly in `optional_host_permissions` and are requested synchronously for a single origin only if you opt into BYOK summaries. API keys stay strictly in `storage.local`, masked in UI, and never exported.
 - **Explicit Zero Data Collection**: Firefox manifest declares `data_collection_permissions: { required: ["none"] }`. Zero analytics, zero accounts, zero telemetry.
 - **Closed Shadow DOM & Zero Unsafe Sinks**: The in-meeting pill is isolated inside a `mode: "closed"` shadow root (zero CSS leakage). Zero `eval()`, `new Function()`, `.innerHTML`, inline scripts, or external CDNs anywhere in the codebase.

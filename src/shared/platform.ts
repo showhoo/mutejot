@@ -59,14 +59,18 @@ export function requiresWindowIdForSidebar(): boolean {
 export function openSidebarSync(windowId?: number): OpenSidebarSyncResult {
   const b = g.browser;
   const c = g.chrome;
-  if (typeof b?.sidebarAction?.open === "function") {
-    return { invoked: true, promise: Promise.resolve(b.sidebarAction.open()) };
-  }
-  if (typeof c?.sidebarAction?.open === "function") {
-    return { invoked: true, promise: Promise.resolve(c.sidebarAction.open()) };
-  }
-  if (typeof c?.sidePanel?.open === "function" && typeof windowId === "number") {
-    return { invoked: true, promise: Promise.resolve(c.sidePanel.open({ windowId })) };
+  try {
+    if (typeof b?.sidebarAction?.open === "function") {
+      return { invoked: true, promise: Promise.resolve(b.sidebarAction.open()) };
+    }
+    if (typeof c?.sidebarAction?.open === "function") {
+      return { invoked: true, promise: Promise.resolve(c.sidebarAction.open()) };
+    }
+    if (typeof c?.sidePanel?.open === "function" && typeof windowId === "number") {
+      return { invoked: true, promise: Promise.resolve(c.sidePanel.open({ windowId })) };
+    }
+  } catch {
+    return { invoked: false };
   }
   return { invoked: false };
 }
@@ -187,7 +191,11 @@ export async function openHubTab(meetingId?: string | null): Promise<void> {
   if (!runtimeApi?.getURL || !tabsApi?.create) return;
   const suffix = meetingId ? `?meeting=${encodeURIComponent(meetingId)}` : "";
   const url = runtimeApi.getURL(`hub.html${suffix}`);
-  await tabsApi.create({ url });
+  try {
+    await tabsApi.create({ url });
+  } catch {
+    // ignore closed window / restricted context errors
+  }
 }
 
 /**
@@ -195,22 +203,27 @@ export async function openHubTab(meetingId?: string | null): Promise<void> {
  */
 export function downloadBlobViaAnchor(blob: Blob, filename: string): void {
   if (typeof document === "undefined" || typeof URL === "undefined") return;
+  const parent = document.body ?? document.documentElement;
+  if (!parent) return;
   const blobUrl = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = blobUrl;
   a.download = filename;
   a.rel = "noopener";
   a.hidden = true;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => {
-    try {
-      URL.revokeObjectURL(blobUrl);
-    } catch {
-      // ignore
-    }
-  }, 60_000);
+  parent.appendChild(a);
+  try {
+    a.click();
+  } finally {
+    a.remove();
+    setTimeout(() => {
+      try {
+        URL.revokeObjectURL(blobUrl);
+      } catch {
+        // ignore
+      }
+    }, 60_000);
+  }
 }
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -315,22 +328,34 @@ export async function saveThemePreference(theme: ThemePreference): Promise<void>
   }
 }
 
-export function subscribeThemePreference(onChange: (theme: ThemePreference) => void): void {
+export function subscribeThemePreference(onChange: (theme: ThemePreference) => void): () => void {
   const storageApi = g.browser?.storage ?? g.chrome?.storage;
-  storageApi?.onChanged?.addListener?.(
-    (changes: Record<string, { newValue?: unknown }>, areaName?: string) => {
-      if ((!areaName || areaName === "local") && changes?.[THEME_STORAGE_KEY]) {
-        onChange(normalizeThemePreference(changes[THEME_STORAGE_KEY]?.newValue));
-      }
-    },
-  );
+  const onStorageChanged = (changes: Record<string, { newValue?: unknown }>, areaName?: string) => {
+    if ((!areaName || areaName === "local") && changes?.[THEME_STORAGE_KEY]) {
+      onChange(normalizeThemePreference(changes[THEME_STORAGE_KEY]?.newValue));
+    }
+  };
+  storageApi?.onChanged?.addListener?.(onStorageChanged);
+
+  const onWindowStorage = (ev: StorageEvent) => {
+    if (ev.key === THEME_STORAGE_KEY) {
+      onChange(normalizeThemePreference(ev.newValue));
+    }
+  };
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-    window.addEventListener("storage", (ev: StorageEvent) => {
-      if (ev.key === THEME_STORAGE_KEY) {
-        onChange(normalizeThemePreference(ev.newValue));
-      }
-    });
+    window.addEventListener("storage", onWindowStorage);
   }
+
+  return () => {
+    try {
+      storageApi?.onChanged?.removeListener?.(onStorageChanged);
+    } catch {
+      // ignore
+    }
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("storage", onWindowStorage);
+    }
+  };
 }
 
 export function formatThemeButtonLabel(
@@ -385,23 +410,35 @@ export function applyDocumentLanguage(
   }
 }
 
-export function subscribeLanguagePreference(onChange: (lang: UiLanguage) => void): void {
+export function subscribeLanguagePreference(onChange: (lang: UiLanguage) => void): () => void {
   const storageApi = g.browser?.storage ?? g.chrome?.storage;
-  storageApi?.onChanged?.addListener?.(
-    (changes: Record<string, { newValue?: unknown }>, areaName?: string) => {
-      const nv = changes?.[LANG_STORAGE_KEY]?.newValue;
-      if ((!areaName || areaName === "local") && (nv === "en" || nv === "zh-CN")) {
-        onChange(nv);
-      }
-    },
-  );
+  const onStorageChanged = (changes: Record<string, { newValue?: unknown }>, areaName?: string) => {
+    const nv = changes?.[LANG_STORAGE_KEY]?.newValue;
+    if ((!areaName || areaName === "local") && (nv === "en" || nv === "zh-CN")) {
+      onChange(nv);
+    }
+  };
+  storageApi?.onChanged?.addListener?.(onStorageChanged);
+
+  const onWindowStorage = (ev: StorageEvent) => {
+    if (ev.key === LANG_STORAGE_KEY && (ev.newValue === "en" || ev.newValue === "zh-CN")) {
+      onChange(ev.newValue);
+    }
+  };
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-    window.addEventListener("storage", (ev: StorageEvent) => {
-      if (ev.key === LANG_STORAGE_KEY && (ev.newValue === "en" || ev.newValue === "zh-CN")) {
-        onChange(ev.newValue);
-      }
-    });
+    window.addEventListener("storage", onWindowStorage);
   }
+
+  return () => {
+    try {
+      storageApi?.onChanged?.removeListener?.(onStorageChanged);
+    } catch {
+      // ignore
+    }
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("storage", onWindowStorage);
+    }
+  };
 }
 
 export async function saveLanguagePreference(lang: UiLanguage): Promise<void> {

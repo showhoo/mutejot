@@ -13,7 +13,7 @@
  *    URL sanitization, and prototype-pollution (`__proto__`/`constructor`/`prototype`) rejection.
  */
 import { countWords, normalizeCaptionText, normalizeSpeakerName } from "../core/caption-merger.js";
-import { sanitizeMeetingUrl, stripControlChars } from "../shared/dom-safe.js";
+import { safeSlice, sanitizeMeetingUrl, stripControlChars } from "../shared/dom-safe.js";
 import {
   clampTimestampMs,
   createId,
@@ -38,8 +38,15 @@ export class StorageQuotaError extends Error {
 export function isQuotaExceededError(err: unknown): boolean {
   if (!err) return false;
   if (err instanceof StorageQuotaError) return true;
-  const name = typeof (err as { name?: unknown }).name === "string" ? (err as { name: string }).name : "";
-  return name === "QuotaExceededError" || name === "NS_ERROR_DOM_QUOTA_REACHED";
+  const candidate = err as { name?: unknown; code?: unknown };
+  const name = typeof candidate.name === "string" ? candidate.name : "";
+  const code = typeof candidate.code === "number" ? candidate.code : -1;
+  return (
+    name === "QuotaExceededError" ||
+    name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+    code === 22 ||
+    code === 1014
+  );
 }
 
 export const DB_NAME = "mutejot_db";
@@ -93,8 +100,16 @@ export function openMeetingDb(): Promise<IDBDatabase> {
   }
   if (cachedDbPromise) return cachedDbPromise;
 
-  cachedDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+  let failedSync = false;
+  const dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+    let req: IDBOpenDBRequest;
+    try {
+      req = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (err) {
+      failedSync = true;
+      reject(err);
+      return;
+    }
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains("meetings")) {
@@ -117,24 +132,27 @@ export function openMeetingDb(): Promise<IDBDatabase> {
       const db = req.result;
       db.onversionchange = () => {
         db.close();
-        cachedDbPromise = null;
+        if (cachedDbPromise === dbPromise) cachedDbPromise = null;
       };
       db.onclose = () => {
-        cachedDbPromise = null;
+        if (cachedDbPromise === dbPromise) cachedDbPromise = null;
       };
       resolve(db);
     };
     req.onblocked = () => {
-      cachedDbPromise = null;
+      if (cachedDbPromise === dbPromise) cachedDbPromise = null;
       reject(new Error("IndexedDB upgrade blocked by another open MuteJot tab"));
     };
     req.onerror = () => {
-      cachedDbPromise = null;
+      if (cachedDbPromise === dbPromise) cachedDbPromise = null;
       reject(req.error ?? new Error("Failed to open mutejot_db"));
     };
   });
 
-  return cachedDbPromise;
+  if (!failedSync) {
+    cachedDbPromise = dbPromise;
+  }
+  return dbPromise;
 }
 
 function wrapDbError(rawErr: unknown, fallback: string): Error {
@@ -162,11 +180,12 @@ function reqValue<T>(req: IDBRequest<T>): Promise<T> {
 export async function putMeeting(meeting: MeetingRecord): Promise<void> {
   const db = await openMeetingDb();
   const tx = db.transaction(["meetings"], "readwrite");
+  const done = txDone(tx);
   tx.objectStore("meetings").put({
     ...meeting,
     url: sanitizeMeetingUrl(meeting.url),
   });
-  await txDone(tx);
+  await done;
 }
 
 export async function getMeeting(meetingId: string): Promise<MeetingRecord | null> {
@@ -186,8 +205,9 @@ export async function listMeetings(): Promise<MeetingRecord[]> {
 export async function putUtterance(utterance: UtteranceRecord): Promise<void> {
   const db = await openMeetingDb();
   const tx = db.transaction(["utterances"], "readwrite");
+  const done = txDone(tx);
   tx.objectStore("utterances").put(utterance);
-  await txDone(tx);
+  await done;
 }
 
 export async function putMeetingAndUtterance(
@@ -203,6 +223,7 @@ export async function putMeetingAndUtterances(
 ): Promise<void> {
   const db = await openMeetingDb();
   const tx = db.transaction(["meetings", "utterances"], "readwrite");
+  const done = txDone(tx);
   tx.objectStore("meetings").put({
     ...meeting,
     url: sanitizeMeetingUrl(meeting.url),
@@ -211,7 +232,7 @@ export async function putMeetingAndUtterances(
   for (const u of utterances) {
     uttStore.put(u);
   }
-  await txDone(tx);
+  await done;
 }
 
 /**
@@ -241,12 +262,13 @@ export async function deleteUtteranceAndUpdateMeeting(
 ): Promise<void> {
   const db = await openMeetingDb();
   const tx = db.transaction(["meetings", "utterances"], "readwrite");
+  const done = txDone(tx);
   tx.objectStore("utterances").delete(utteranceId);
   tx.objectStore("meetings").put({
     ...meeting,
     url: sanitizeMeetingUrl(meeting.url),
   });
-  await txDone(tx);
+  await done;
 }
 
 /**
@@ -282,8 +304,9 @@ export async function listUtterancesByMeeting(meetingId: string): Promise<Uttera
 export async function putSummary(summary: SummaryRecord): Promise<void> {
   const db = await openMeetingDb();
   const tx = db.transaction(["summaries"], "readwrite");
+  const done = txDone(tx);
   tx.objectStore("summaries").put(summary);
-  await txDone(tx);
+  await done;
 }
 
 export async function listSummariesByMeeting(meetingId: string): Promise<SummaryRecord[]> {
@@ -318,6 +341,7 @@ export async function getMeetingBundle(meetingId: string): Promise<MeetingBundle
 export async function saveMeetingBundle(bundle: MeetingBundle): Promise<void> {
   const db = await openMeetingDb();
   const tx = db.transaction(["meetings", "utterances", "summaries"], "readwrite");
+  const done = txDone(tx);
   tx.objectStore("meetings").put({
     ...bundle.meeting,
     url: sanitizeMeetingUrl(bundle.meeting.url),
@@ -330,30 +354,37 @@ export async function saveMeetingBundle(bundle: MeetingBundle): Promise<void> {
   for (const s of bundle.summaries) {
     sumStore.put(s);
   }
-  await txDone(tx);
+  await done;
 }
 
 /**
  * Atomic single-transaction cascade delete of a meeting and all its utterances & summaries.
+ * All requests and dependent deletes execute synchronously inside IDB request callbacks so
+ * the transaction never auto-commits across microtask boundaries in Firefox or Chromium.
  */
 export async function deleteMeetingCascade(meetingId: string): Promise<void> {
   const db = await openMeetingDb();
   const tx = db.transaction(["meetings", "utterances", "summaries"], "readwrite");
+  const done = txDone(tx);
   tx.objectStore("meetings").delete(meetingId);
 
   const uttStore = tx.objectStore("utterances");
-  const uttKeys = await reqValue(uttStore.index("by_meetingId").getAllKeys(IDBKeyRange.only(meetingId)));
-  for (const key of uttKeys) {
-    uttStore.delete(key);
-  }
+  const uttReq = uttStore.index("by_meetingId").getAllKeys(IDBKeyRange.only(meetingId));
+  uttReq.onsuccess = () => {
+    for (const key of uttReq.result) {
+      uttStore.delete(key);
+    }
+  };
 
   const sumStore = tx.objectStore("summaries");
-  const sumKeys = await reqValue(sumStore.index("by_meetingId").getAllKeys(IDBKeyRange.only(meetingId)));
-  for (const key of sumKeys) {
-    sumStore.delete(key);
-  }
+  const sumReq = sumStore.index("by_meetingId").getAllKeys(IDBKeyRange.only(meetingId));
+  sumReq.onsuccess = () => {
+    for (const key of sumReq.result) {
+      sumStore.delete(key);
+    }
+  };
 
-  await txDone(tx);
+  await done;
 }
 
 // ============================================================================
@@ -422,45 +453,56 @@ export interface MuteJotBackupFile {
  * Explicitly whitelists fields so BYOK API keys and secrets can NEVER be exported.
  */
 export function serializeMeetingBackup(bundles: readonly MeetingBundle[]): string {
-  const cleanBundles: MeetingBundle[] = bundles.map((b) => ({
-    meeting: {
-      id: String(b.meeting.id),
-      title: String(b.meeting.title),
-      platform: VALID_PLATFORMS.has(b.meeting.platform) ? b.meeting.platform : "manual",
-      url: sanitizeMeetingUrl(b.meeting.url),
-      startedAt: Number(b.meeting.startedAt) || Date.now(),
-      endedAt: b.meeting.endedAt === null ? null : Number(b.meeting.endedAt) || null,
-      language: b.meeting.language === "zh-CN" ? "zh-CN" : "en",
-      participants: Array.isArray(b.meeting.participants)
-        ? b.meeting.participants.map((p) => normalizeSpeakerName(String(p)))
-        : [],
-      utteranceCount: b.utterances.length,
-      wordCount: b.utterances.reduce((s, u) => s + countWords(u.text), 0),
-      tags: Array.isArray(b.meeting.tags)
-        ? b.meeting.tags.map((tg) => String(tg).slice(0, 40)).slice(0, 20)
-        : [],
-      status: "ended",
-    },
-    utterances: b.utterances.map((u) => ({
-      id: String(u.id),
-      meetingId: String(b.meeting.id),
-      speaker: normalizeSpeakerName(u.speaker),
-      text: normalizeCaptionText(u.text),
-      timestampMs: Number(u.timestampMs) || b.meeting.startedAt,
-      relativeSec: Math.max(0, Math.round(Number(u.relativeSec) || 0)),
-      tag: VALID_TAGS.has(u.tag) ? u.tag : "none",
-      pinned: Boolean(u.pinned),
-    })),
-    summaries: b.summaries.map((s) => ({
-      id: String(s.id),
-      meetingId: String(b.meeting.id),
-      provider: VALID_PROVIDERS.has(s.provider) ? s.provider : "offline",
-      ...(s.model ? { model: String(s.model).slice(0, 120) } : {}),
-      templateId: VALID_TEMPLATES.has(s.templateId) ? s.templateId : "executive",
-      markdown: String(s.markdown || ""),
-      createdAt: Number(s.createdAt) || Date.now(),
-    })),
-  }));
+  const cleanBundles: MeetingBundle[] = bundles.map((b) => {
+    const safeStartedAt = clampTimestampMs(b.meeting.startedAt, Date.now());
+    const clampedEnd =
+      typeof b.meeting.endedAt === "number" ? clampTimestampMs(b.meeting.endedAt, -1) : -1;
+    return {
+      meeting: {
+        id: String(b.meeting.id),
+        title: String(b.meeting.title),
+        platform: VALID_PLATFORMS.has(b.meeting.platform) ? b.meeting.platform : "manual",
+        url: sanitizeMeetingUrl(b.meeting.url),
+        startedAt: safeStartedAt,
+        endedAt: clampedEnd >= safeStartedAt ? clampedEnd : null,
+        language: b.meeting.language === "zh-CN" ? "zh-CN" : "en",
+        participants: Array.isArray(b.meeting.participants)
+          ? b.meeting.participants.map((p) => normalizeSpeakerName(String(p)))
+          : [],
+        utteranceCount: b.utterances.length,
+        wordCount: b.utterances.reduce((s, u) => s + countWords(u.text), 0),
+        tags: Array.isArray(b.meeting.tags)
+          ? b.meeting.tags.map((tg) => safeSlice(String(tg), 40)).slice(0, 20)
+          : [],
+        status: "ended",
+      },
+      utterances: b.utterances.map((u) => {
+        const relSec =
+          typeof u.relativeSec === "number" && Number.isFinite(u.relativeSec) && u.relativeSec >= 0
+            ? Math.min(604_800, Math.round(u.relativeSec))
+            : 0;
+        return {
+          id: String(u.id),
+          meetingId: String(b.meeting.id),
+          speaker: normalizeSpeakerName(u.speaker),
+          text: normalizeCaptionText(u.text),
+          timestampMs: clampTimestampMs(u.timestampMs, safeStartedAt + relSec * 1000),
+          relativeSec: relSec,
+          tag: VALID_TAGS.has(u.tag) ? u.tag : "none",
+          pinned: Boolean(u.pinned),
+        };
+      }),
+      summaries: b.summaries.map((s) => ({
+        id: String(s.id),
+        meetingId: String(b.meeting.id),
+        provider: VALID_PROVIDERS.has(s.provider) ? s.provider : "offline",
+        ...(s.model ? { model: safeSlice(String(s.model), 120) } : {}),
+        templateId: VALID_TEMPLATES.has(s.templateId) ? s.templateId : "executive",
+        markdown: String(s.markdown || ""),
+        createdAt: clampTimestampMs(s.createdAt, Date.now()),
+      })),
+    };
+  });
 
   const payload: MuteJotBackupFile = {
     format: "mutejot-backup",
@@ -505,14 +547,15 @@ export function parseMeetingBackupJson(
   if (typeof rawJson !== "string" || !rawJson.trim()) {
     throw new Error("Backup file is empty");
   }
-  const byteLen = new TextEncoder().encode(rawJson).byteLength;
+  const normalizedJson = rawJson.replace(/^\uFEFF/, "");
+  const byteLen = new TextEncoder().encode(normalizedJson).byteLength;
   if (byteLen > maxBytes) {
     throw new Error(`Backup file exceeds maximum allowed size (${maxBytes} bytes)`);
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawJson);
+    parsed = JSON.parse(normalizedJson);
   } catch {
     throw new Error("Invalid JSON syntax in backup file");
   }
@@ -563,12 +606,12 @@ export function parseMeetingBackupJson(
     const platform: MeetingPlatform = VALID_PLATFORMS.has(rawPlatform) ? rawPlatform : "imported";
     const language: UiLanguage = m.language === "zh-CN" ? "zh-CN" : "en";
     const cleanTitle = stripControlChars(typeof m.title === "string" ? m.title : "").trim();
-    const title = cleanTitle ? cleanTitle.slice(0, 160) : "Imported Meeting";
+    const title = cleanTitle ? safeSlice(cleanTitle, 160) : "Imported Meeting";
     const url = typeof m.url === "string" ? sanitizeMeetingUrl(m.url) : "";
     const tags = Array.isArray(m.tags)
       ? m.tags
           .filter((tg): tg is string => typeof tg === "string")
-          .map((tg) => stripControlChars(tg).trim().slice(0, 40))
+          .map((tg) => safeSlice(stripControlChars(tg).trim(), 40))
           .filter(Boolean)
           .slice(0, 20)
       : [];
@@ -582,7 +625,10 @@ export function parseMeetingBackupJson(
         throw new Error(`Backup exceeds maximum utterance limit (${MAX_BACKUP_UTTERANCES})`);
       }
       const u = ru as Record<string, unknown>;
-      const text = normalizeCaptionText(stripControlChars(typeof u.text === "string" ? u.text : "")).slice(0, 4000);
+      const text = safeSlice(
+        normalizeCaptionText(stripControlChars(typeof u.text === "string" ? u.text : "")),
+        4000,
+      );
       if (!text) continue;
       const speaker = normalizeSpeakerName(stripControlChars(typeof u.speaker === "string" ? u.speaker : "Speaker"));
       const relativeSec =
@@ -614,7 +660,7 @@ export function parseMeetingBackupJson(
         throw new Error(`Backup exceeds maximum summary limit (${MAX_BACKUP_SUMMARIES})`);
       }
       const s = rs as Record<string, unknown>;
-      const markdown = typeof s.markdown === "string" ? s.markdown.slice(0, 100_000) : "";
+      const markdown = typeof s.markdown === "string" ? safeSlice(s.markdown, 100_000) : "";
       if (!markdown.trim()) continue;
       const rawProv = typeof s.provider === "string" ? (s.provider as SummaryProvider) : "offline";
       const rawTpl = typeof s.templateId === "string" ? (s.templateId as SummaryTemplateId) : "executive";
@@ -623,7 +669,7 @@ export function parseMeetingBackupJson(
         meetingId,
         provider: VALID_PROVIDERS.has(rawProv) ? rawProv : "offline",
         ...(typeof s.model === "string" && stripControlChars(s.model).trim()
-          ? { model: stripControlChars(s.model).trim().slice(0, 120) }
+          ? { model: safeSlice(stripControlChars(s.model).trim(), 120) }
           : {}),
         templateId: VALID_TEMPLATES.has(rawTpl) ? rawTpl : "executive",
         markdown,

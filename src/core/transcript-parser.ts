@@ -5,6 +5,7 @@
  * in 1 click to test offline summaries and all 5 exporters without joining a live meeting.
  */
 import { countWords, normalizeCaptionText, normalizeSpeakerName } from "./caption-merger.js";
+import { safeSlice } from "../shared/dom-safe.js";
 import {
   createId,
   type MeetingBundle,
@@ -116,9 +117,13 @@ export function parseTranscriptText(
   options: { title?: string; language?: UiLanguage; startedAt?: number } = {},
 ): ParsedTranscript {
   const content = String(rawText || "").replace(/^\uFEFF/, "").trim();
-  const startedAt = options.startedAt ?? Date.now();
+  const startedAt =
+    typeof options.startedAt === "number" && Number.isFinite(options.startedAt)
+      ? options.startedAt
+      : Date.now();
   const meetingId = createId("mtg");
-  const title = (options.title || "Imported Transcript").trim().slice(0, 120) || "Imported Transcript";
+  const title =
+    safeSlice((options.title || "Imported Transcript").trim(), 120) || "Imported Transcript";
   const language: UiLanguage = options.language ?? (/[\u4E00-\u9FFF]/.test(content) ? "zh-CN" : "en");
 
   const utterances: UtteranceRecord[] = [];
@@ -144,7 +149,7 @@ export function parseTranscriptText(
 
   const isVttOrSrt =
     /^WEBVTT(?:\s|$|-)/i.test(content) ||
-    /\d+:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?\s*-->\s*\d+:\d{2}/.test(content);
+    /^[ \t]*\d+:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?[ \t]*-->[ \t]*\d+:\d{2}/m.test(content);
 
   if (isVttOrSrt) {
     const blocks = content.split(/\r?\n[ \t]*\r?\n+/);

@@ -219,13 +219,13 @@ export function exportInteractiveHtml(input: HtmlExportInput): string {
     "  var cards = Array.prototype.slice.call(document.querySelectorAll('.utt-card'));",
     "  function applyFilter(){",
     "    var q = (qEl ? qEl.value : '').trim().toLowerCase();",
-    "    var spk = spkEl ? spkEl.value : 'all';",
-    "    var tag = tagEl ? tagEl.value : 'all';",
+    "    var spk = spkEl ? spkEl.value : '';",
+    "    var tag = tagEl ? tagEl.value : '';",
     "    var visible = 0;",
     "    for (var i = 0; i < cards.length; i++) {",
     "      var c = cards[i];",
-    "      var okSpk = (spk === 'all') || (c.getAttribute('data-speaker') === spk);",
-    "      var okTag = (tag === 'all') || (c.getAttribute('data-tag') === tag);",
+    "      var okSpk = !spk || (c.getAttribute('data-speaker') === spk);",
+    "      var okTag = !tag || (c.getAttribute('data-tag') === tag);",
     "      var okQ = !q || (c.getAttribute('data-search') || '').indexOf(q) !== -1;",
     "      var show = okSpk && okTag && okQ;",
     "      c.hidden = !show;",
@@ -350,11 +350,11 @@ export function exportInteractiveHtml(input: HtmlExportInput): string {
       <div class="toolbar">
         <input id="mj-search" type="search" aria-label="${isZh ? "按关键词筛选字幕" : "Search captions"}" placeholder="${isZh ? "搜索字幕关键词..." : "Search captions..."}">
         <select id="mj-speaker" aria-label="${isZh ? "按发言人筛选字幕" : "Filter by speaker"}">
-          <option value="all">${isZh ? "全部发言人" : "All Speakers"}</option>
+          <option value="">${isZh ? "全部发言人" : "All Speakers"}</option>
           ${speakerOptionsHtml}
         </select>
         <select id="mj-tag" aria-label="${isZh ? "按标签筛选字幕" : "Filter by tag"}">
-          <option value="all">${isZh ? "全部标签" : "All Tags"}</option>
+          <option value="">${isZh ? "全部标签" : "All Tags"}</option>
           <option value="highlight">${escapeHtml(getTagLabel("highlight", lang))}</option>
           <option value="action">${escapeHtml(getTagLabel("action", lang))}</option>
           <option value="decision">${escapeHtml(getTagLabel("decision", lang))}</option>

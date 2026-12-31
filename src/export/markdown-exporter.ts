@@ -20,7 +20,8 @@ import {
 } from "../shared/types.js";
 
 function yamlEscape(val: string): string {
-  const safe = stripControlChars(String(val || "")).replace(/\r?\n/g, " ").trim();
+  const singleLine = String(val || "").replace(/[\r\n\u0085\u2028\u2029]+/g, " ");
+  const safe = stripControlChars(singleLine).trim();
   return `"${safe.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
@@ -44,6 +45,10 @@ export function exportMarkdown(input: MarkdownExportInput): string {
     new Set([...meeting.participants, ...utterances.map((u) => u.speaker)]),
   ).filter(Boolean);
 
+  const safeTitle =
+    stripControlChars(String(meeting.title || "Meeting Notes").replace(/[\r\n\u0085\u2028\u2029]+/g, " ")).trim() ||
+    "Meeting Notes";
+
   const lines: string[] = [
     "---",
     `title: ${yamlEscape(meeting.title)}`,
@@ -56,7 +61,7 @@ export function exportMarkdown(input: MarkdownExportInput): string {
     `generator: "MuteJot"`,
     "---",
     "",
-    `# ${meeting.title}`,
+    `# ${safeTitle}`,
     "",
     isZh
       ? `- **来源**：${getPlatformLabel(meeting.platform, lang)} · **日期**：${dateOnly} · **时长**：${durationLabel} · **发言人**：${participants.length} 位 · **字/词数**：${analysis.totalWords}`
@@ -91,7 +96,7 @@ export function exportMarkdown(input: MarkdownExportInput): string {
     );
     for (const s of analysis.speakerStats) {
       lines.push(
-        `| ${s.speaker.replace(/\|/g, "/")} | ${s.utteranceCount} | ${s.wordCount} | ${s.sharePercent.toFixed(1)}% |`,
+        `| ${s.speaker.replace(/[\r\n]+/g, " ").replace(/\|/g, "/")} | ${s.utteranceCount} | ${s.wordCount} | ${s.sharePercent.toFixed(1)}% |`,
       );
     }
     lines.push("");

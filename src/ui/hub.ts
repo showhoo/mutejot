@@ -29,6 +29,7 @@ import {
   el,
   maskApiKey,
   renderMarkdownToFragment,
+  safeSlice,
   slugifyFilename,
 } from "../shared/dom-safe.js";
 import {
@@ -91,6 +92,7 @@ import {
   deleteUtteranceAndUpdateMeeting,
   filterMeetings,
   filterUtterances,
+  getMeeting,
   getMeetingBundle,
   isQuotaExceededError,
   listMeetings,
@@ -126,6 +128,13 @@ let isGenerating = false;
 let activeGenerateController: AbortController | null = null;
 let activeTestController: AbortController | null = null;
 let isTestingConnection = false;
+let isCreatingNew = false;
+let isLoadingDemo = false;
+let isImporting = false;
+let isDeletingMeeting = false;
+let isRenamingSpeaker = false;
+let isSubmittingNote = false;
+let isExportingDocx = false;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let refreshSeq = 0;
 let editingUtteranceId: string | null = null;
@@ -542,27 +551,31 @@ async function copyUtteranceLine(u: UtteranceRecord): Promise<void> {
 }
 
 async function deleteUtteranceLine(u: UtteranceRecord): Promise<void> {
-  if (!selectedBundle) return;
-  const nextUtterances = selectedBundle.utterances.filter((item) => item.id !== u.id);
-  const nextMeeting = recomputeMeetingMetadata(selectedBundle.meeting, nextUtterances);
+  const targetBundle = selectedBundle;
+  if (!targetBundle) return;
+  const targetId = targetBundle.meeting.id;
+  const nextUtterances = targetBundle.utterances.filter((item) => item.id !== u.id);
+  const nextMeeting = recomputeMeetingMetadata(targetBundle.meeting, nextUtterances);
   try {
     await deleteUtteranceAndUpdateMeeting(nextMeeting, u.id);
-    selectedBundle.utterances = nextUtterances;
-    selectedBundle.meeting = nextMeeting;
-    if (editingUtteranceId === u.id) {
-      editingUtteranceId = null;
+    meetings = meetings.map((m) => (m.id === targetId ? { ...nextMeeting } : m));
+    if (selectedBundle && selectedBundle.meeting.id === targetId) {
+      selectedBundle.utterances = nextUtterances;
+      selectedBundle.meeting = nextMeeting;
+      if (editingUtteranceId === u.id) {
+        editingUtteranceId = null;
+      }
+      renderSelectedMeeting();
+      flushPendingRefreshIfIdle();
     }
-    meetings = meetings.map((m) => (m.id === nextMeeting.id ? { ...nextMeeting } : m));
     void sendRuntimeMessage({
       type: "MUTEJOT_NOTIFY_UPDATE",
       reason: "delete",
-      meetingId: nextMeeting.id,
+      meetingId: targetId,
       utteranceId: u.id,
     });
     renderMeetingList();
-    renderSelectedMeeting();
     showToast(t(currentLang, "lineDeleted"));
-    flushPendingRefreshIfIdle();
   } catch (err) {
     showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
   }
@@ -573,7 +586,9 @@ async function saveEditedUtterance(
   nextSpeakerRaw: string,
   nextTextRaw: string,
 ): Promise<boolean> {
-  if (!selectedBundle) return false;
+  const targetBundle = selectedBundle;
+  if (!targetBundle) return false;
+  const targetId = targetBundle.meeting.id;
   const cleanText = normalizeCaptionText(nextTextRaw);
   if (!cleanText) {
     showToast(t(currentLang, "editLineEmptyError"));
@@ -581,26 +596,28 @@ async function saveEditedUtterance(
   }
   const cleanSpeaker = normalizeSpeakerName(nextSpeakerRaw || u.speaker);
   const updated: UtteranceRecord = { ...u, speaker: cleanSpeaker, text: cleanText };
-  const nextUtterances = selectedBundle.utterances.map((item) =>
+  const nextUtterances = targetBundle.utterances.map((item) =>
     item.id === u.id ? updated : item,
   );
-  const nextMeeting = recomputeMeetingMetadata(selectedBundle.meeting, nextUtterances);
+  const nextMeeting = recomputeMeetingMetadata(targetBundle.meeting, nextUtterances);
   try {
     await putMeetingAndUtterance(nextMeeting, updated);
-    selectedBundle.utterances = nextUtterances;
-    selectedBundle.meeting = nextMeeting;
-    editingUtteranceId = null;
-    meetings = meetings.map((m) => (m.id === nextMeeting.id ? { ...nextMeeting } : m));
+    meetings = meetings.map((m) => (m.id === targetId ? { ...nextMeeting } : m));
+    if (selectedBundle && selectedBundle.meeting.id === targetId) {
+      selectedBundle.utterances = nextUtterances;
+      selectedBundle.meeting = nextMeeting;
+      editingUtteranceId = null;
+      renderSelectedMeeting();
+      flushPendingRefreshIfIdle();
+    }
     void sendRuntimeMessage({
       type: "MUTEJOT_NOTIFY_UPDATE",
       reason: "edit",
-      meetingId: nextMeeting.id,
+      meetingId: targetId,
       utteranceId: u.id,
     });
     renderMeetingList();
-    renderSelectedMeeting();
     showToast(t(currentLang, "savedToast"));
-    flushPendingRefreshIfIdle();
     return true;
   } catch (err) {
     showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
@@ -624,19 +641,23 @@ function openRenameSpeakerDialog(speakerName: string): void {
 }
 
 async function toggleUtteranceTag(u: UtteranceRecord, tag: Exclude<UtteranceTag, "none">): Promise<void> {
-  if (!selectedBundle) return;
+  const targetBundle = selectedBundle;
+  if (!targetBundle) return;
+  const targetId = targetBundle.meeting.id;
   const nextTag: UtteranceTag = u.tag === tag ? "none" : tag;
   const updated: UtteranceRecord = { ...u, tag: nextTag, pinned: nextTag === "highlight" };
   try {
     await putUtterance(updated);
-    selectedBundle.utterances = selectedBundle.utterances.map((item) =>
-      item.id === u.id ? updated : item,
-    );
-    renderSelectedMeeting();
+    if (selectedBundle && selectedBundle.meeting.id === targetId) {
+      selectedBundle.utterances = selectedBundle.utterances.map((item) =>
+        item.id === u.id ? updated : item,
+      );
+      renderSelectedMeeting();
+    }
     void sendRuntimeMessage({
       type: "MUTEJOT_NOTIFY_UPDATE",
       reason: "tag",
-      meetingId: selectedBundle.meeting.id,
+      meetingId: targetId,
       utteranceId: u.id,
       tag: nextTag,
     });
@@ -648,13 +669,13 @@ async function toggleUtteranceTag(u: UtteranceRecord, tag: Exclude<UtteranceTag,
 function renderSelectedMeeting(): void {
   const hasBundle = Boolean(selectedBundle);
   titleInput.disabled = !hasBundle;
-  btnDelete.disabled = !hasBundle;
+  btnDelete.disabled = !hasBundle || isDeletingMeeting;
   uttSearchInput.disabled = !hasBundle;
   speakerFilterSelect.disabled = !hasBundle;
   tagFilterSelect.disabled = !hasBundle;
   btnCopyMd.disabled = !hasBundle;
   btnExpMd.disabled = !hasBundle;
-  btnExpDocx.disabled = !hasBundle;
+  btnExpDocx.disabled = !hasBundle || isExportingDocx;
   btnExpSrt.disabled = !hasBundle;
   btnExpVtt.disabled = !hasBundle;
   btnExpHtml.disabled = !hasBundle;
@@ -1059,6 +1080,9 @@ async function refreshAll(
 // Actions: Create Manual Note, Load Demo, Import, Rename, Delete, Add Line
 // ============================================================================
 btnNew.addEventListener("click", async () => {
+  if (isCreatingNew) return;
+  isCreatingNew = true;
+  btnNew.disabled = true;
   const now = Date.now();
   const meeting: MeetingRecord = {
     id: createId("mtg"),
@@ -1083,10 +1107,16 @@ btnNew.addEventListener("click", async () => {
     noteTextInput.focus();
   } catch (err) {
     showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+  } finally {
+    isCreatingNew = false;
+    btnNew.disabled = false;
   }
 });
 
 btnDemo.addEventListener("click", async () => {
+  if (isLoadingDemo) return;
+  isLoadingDemo = true;
+  btnDemo.disabled = true;
   const demo = createSampleMeetingBundle(currentLang);
   const summaryMd = generateOfflineSummary(demo.meeting, demo.utterances, "executive", currentLang);
   demo.summaries.push({
@@ -1105,17 +1135,23 @@ btnDemo.addEventListener("click", async () => {
     void sendRuntimeMessage({ type: "MUTEJOT_NOTIFY_UPDATE", reason: "state", meetingId: demo.meeting.id });
   } catch (err) {
     showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+  } finally {
+    isLoadingDemo = false;
+    btnDemo.disabled = false;
   }
 });
 
 btnImport.addEventListener("click", () => {
+  if (isImporting) return;
   fileImportInput.value = "";
   fileImportInput.click();
 });
 
 fileImportInput.addEventListener("change", async () => {
   const file = fileImportInput.files?.[0];
-  if (!file) return;
+  if (!file || isImporting) return;
+  isImporting = true;
+  btnImport.disabled = true;
   try {
     if (file.size > MAX_BACKUP_JSON_BYTES) {
       showToast(t(currentLang, "importTooLargeError"));
@@ -1168,6 +1204,8 @@ fileImportInput.addEventListener("change", async () => {
         : `${t(currentLang, "importFailed")}${err instanceof Error ? err.message : String(err)}`,
     );
   } finally {
+    isImporting = false;
+    btnImport.disabled = false;
     fileImportInput.value = "";
   }
 });
@@ -1180,30 +1218,38 @@ titleInput.addEventListener("keydown", (ev) => {
 });
 
 titleInput.addEventListener("change", async () => {
-  if (!selectedBundle) return;
-  const nextTitle = titleInput.value.trim().slice(0, 160);
+  const targetBundle = selectedBundle;
+  if (!targetBundle) return;
+  const targetId = targetBundle.meeting.id;
+  const nextTitle = safeSlice(titleInput.value.trim(), 160);
   if (!nextTitle) {
-    titleInput.value = selectedBundle.meeting.title;
+    titleInput.value = targetBundle.meeting.title;
     return;
   }
-  selectedBundle.meeting.title = nextTitle;
+  const nextMeeting: MeetingRecord = { ...targetBundle.meeting, title: nextTitle };
   try {
-    await putMeeting(selectedBundle.meeting);
+    await putMeeting(nextMeeting);
+    meetings = meetings.map((m) => (m.id === targetId ? { ...nextMeeting } : m));
+    if (selectedBundle && selectedBundle.meeting.id === targetId) {
+      selectedBundle.meeting = nextMeeting;
+    }
     void sendRuntimeMessage({
       type: "MUTEJOT_NOTIFY_UPDATE",
       reason: "state",
-      meetingId: selectedBundle.meeting.id,
+      meetingId: targetId,
     });
-    meetings = meetings.map((m) => (m.id === selectedBundle!.meeting.id ? { ...selectedBundle!.meeting } : m));
     renderMeetingList();
     showToast(t(currentLang, "savedToast"));
   } catch (err) {
+    if (selectedBundle && selectedBundle.meeting.id === targetId) {
+      titleInput.value = selectedBundle.meeting.title;
+    }
     showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
   }
 });
 
 btnDelete.addEventListener("click", () => {
-  if (!selectedBundle) return;
+  if (!selectedBundle || isDeletingMeeting) return;
   dlgDelete.returnValue = "";
   hideToast();
   dlgDelete.showModal();
@@ -1215,15 +1261,28 @@ dlgDeleteConfirm.addEventListener("click", () => dlgDelete.close("confirm"));
 attachDialogBehavior(dlgDelete, {
   lightDismiss: true,
   onClose: (choice) => {
-    if (choice !== "confirm") return;
+    if (choice !== "confirm" || isDeletingMeeting) return;
     const idToDelete = selectedBundle?.meeting.id;
     if (!idToDelete) return;
+    isDeletingMeeting = true;
+    btnDelete.disabled = true;
     void (async () => {
-      await deleteMeetingCascade(idToDelete);
-      await sendRuntimeMessage({ type: "MUTEJOT_MEETING_DELETED", meetingId: idToDelete });
-      selectedMeetingId = null;
-      selectedBundle = null;
-      await refreshAll(null);
+      try {
+        await deleteMeetingCascade(idToDelete);
+        await sendRuntimeMessage({ type: "MUTEJOT_MEETING_DELETED", meetingId: idToDelete });
+        if (selectedMeetingId === idToDelete) {
+          selectedMeetingId = null;
+          selectedBundle = null;
+          await refreshAll(null);
+        } else {
+          await refreshAll(selectedMeetingId, { preserveFilters: true });
+        }
+      } catch (err) {
+        showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+      } finally {
+        isDeletingMeeting = false;
+        btnDelete.disabled = !selectedBundle;
+      }
     })();
   },
 });
@@ -1242,6 +1301,7 @@ attachDialogBehavior(dlgRename, {
 
 renameForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
+  if (isRenamingSpeaker) return;
   const nextSpeaker = renameSpeakerInput.value.trim();
   if (!nextSpeaker) {
     renameSpeakerInput.setCustomValidity(t(currentLang, "renameSpeakerError"));
@@ -1252,41 +1312,51 @@ renameForm.addEventListener("submit", async (ev) => {
     focusFirstInvalidField(renameForm);
     return;
   }
-  if (!selectedBundle || !renamingSpeakerOld) {
+  const targetBundle = selectedBundle;
+  const oldSpeaker = renamingSpeakerOld;
+  if (!targetBundle || !oldSpeaker) {
     dlgRename.close("cancel");
     return;
   }
+  const targetId = targetBundle.meeting.id;
   const { utterances: updatedList, changed } = renameSpeakerInUtterances(
-    selectedBundle.utterances,
-    renamingSpeakerOld,
+    targetBundle.utterances,
+    oldSpeaker,
     nextSpeaker,
   );
   if (changed.length === 0) {
     dlgRename.close("cancel");
     return;
   }
-  const nextMeeting = recomputeMeetingMetadata(selectedBundle.meeting, updatedList);
+  const nextMeeting = recomputeMeetingMetadata(targetBundle.meeting, updatedList);
+  isRenamingSpeaker = true;
+  dlgRenameSave.disabled = true;
   try {
     await putMeetingAndUtterances(nextMeeting, changed);
-    const oldLower = normalizeSpeakerName(renamingSpeakerOld).toLowerCase();
+    const oldLower = normalizeSpeakerName(oldSpeaker).toLowerCase();
     const cleanNext = normalizeSpeakerName(nextSpeaker);
-    selectedBundle.utterances = updatedList;
-    selectedBundle.meeting = nextMeeting;
-    if (speakerFilter !== "all" && speakerFilter.toLowerCase() === oldLower) {
-      speakerFilter = cleanNext;
+    meetings = meetings.map((m) => (m.id === targetId ? { ...nextMeeting } : m));
+    if (selectedBundle && selectedBundle.meeting.id === targetId) {
+      selectedBundle.utterances = updatedList;
+      selectedBundle.meeting = nextMeeting;
+      if (speakerFilter !== "all" && speakerFilter.toLowerCase() === oldLower) {
+        speakerFilter = cleanNext;
+      }
+      renderSelectedMeeting();
     }
-    meetings = meetings.map((m) => (m.id === nextMeeting.id ? { ...nextMeeting } : m));
     void sendRuntimeMessage({
       type: "MUTEJOT_NOTIFY_UPDATE",
       reason: "edit",
-      meetingId: nextMeeting.id,
+      meetingId: targetId,
     });
     dlgRename.close("save");
     renderMeetingList();
-    renderSelectedMeeting();
     showToast(t(currentLang, "renameSpeakerSuccess").replace("{count}", String(changed.length)));
   } catch (err) {
     showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+  } finally {
+    isRenamingSpeaker = false;
+    dlgRenameSave.disabled = false;
   }
 });
 
@@ -1296,6 +1366,7 @@ noteTextInput.addEventListener("input", () => {
 
 noteForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
+  if (isSubmittingNote) return;
   const text = noteTextInput.value.trim();
   if (!text) {
     noteTextInput.setCustomValidity(t(currentLang, "noteRequiredError"));
@@ -1312,41 +1383,45 @@ noteForm.addEventListener("submit", async (ev) => {
   );
   const tag = (noteTagSelect.value as UtteranceTag) || "none";
   const now = Date.now();
+  const targetBundle = selectedBundle;
 
-  // If vault has 0 meetings yet, seamlessly create a manual meeting AND save the user's typed note!
-  if (!selectedBundle) {
-    const meetingId = createId("mtg");
-    const utt: UtteranceRecord = {
-      id: createId("utt"),
-      meetingId,
-      speaker,
-      text,
-      timestampMs: now,
-      relativeSec: 0,
-      tag,
-      pinned: tag === "highlight",
-    };
-    const meeting: MeetingRecord = recomputeMeetingMetadata(
-      {
-        id: meetingId,
-        title:
-          currentLang === "zh-CN"
-            ? `手动会议笔记 ${formatIsoDate(now)}`
-            : `Meeting Notes ${formatIsoDate(now)}`,
-        platform: "manual",
-        url: "",
-        startedAt: now,
-        endedAt: null,
-        language: currentLang,
-        participants: [],
-        utteranceCount: 0,
-        wordCount: 0,
-        tags: [],
-        status: "ended",
-      },
-      [utt],
-    );
-    try {
+  isSubmittingNote = true;
+  noteSubmitBtn.disabled = true;
+
+  try {
+    // If vault has 0 meetings yet, seamlessly create a manual meeting AND save the user's typed note!
+    if (!targetBundle) {
+      const meetingId = createId("mtg");
+      const utt: UtteranceRecord = {
+        id: createId("utt"),
+        meetingId,
+        speaker,
+        text,
+        timestampMs: now,
+        relativeSec: 0,
+        tag,
+        pinned: tag === "highlight",
+      };
+      const meeting: MeetingRecord = recomputeMeetingMetadata(
+        {
+          id: meetingId,
+          title:
+            currentLang === "zh-CN"
+              ? `手动会议笔记 ${formatIsoDate(now)}`
+              : `Meeting Notes ${formatIsoDate(now)}`,
+          platform: "manual",
+          url: "",
+          startedAt: now,
+          endedAt: null,
+          language: currentLang,
+          participants: [],
+          utteranceCount: 0,
+          wordCount: 0,
+          tags: [],
+          status: "ended",
+        },
+        [utt],
+      );
       await putMeetingAndUtterance(meeting, utt);
       selectedMeetingId = meeting.id;
       const keepSpeaker = noteSpeakerInput.value;
@@ -1362,46 +1437,48 @@ noteForm.addEventListener("submit", async (ev) => {
         reason: "caption",
         meetingId: meeting.id,
       });
-    } catch (err) {
-      showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+      return;
     }
-    return;
-  }
 
-  const lastSec = selectedBundle.utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
-  const utt: UtteranceRecord = {
-    id: createId("utt"),
-    meetingId: selectedBundle.meeting.id,
-    speaker,
-    text,
-    timestampMs: now,
-    relativeSec: selectedBundle.utterances.length === 0 ? 0 : lastSec + 10,
-    tag,
-    pinned: tag === "highlight",
-  };
-  const nextUtterances = [...selectedBundle.utterances, utt];
-  const nextMeeting = recomputeMeetingMetadata(selectedBundle.meeting, nextUtterances);
-  try {
+    const targetId = targetBundle.meeting.id;
+    const lastSec = targetBundle.utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
+    const utt: UtteranceRecord = {
+      id: createId("utt"),
+      meetingId: targetId,
+      speaker,
+      text,
+      timestampMs: now,
+      relativeSec: targetBundle.utterances.length === 0 ? 0 : lastSec + 10,
+      tag,
+      pinned: tag === "highlight",
+    };
+    const nextUtterances = [...targetBundle.utterances, utt];
+    const nextMeeting = recomputeMeetingMetadata(targetBundle.meeting, nextUtterances);
     await putMeetingAndUtterance(nextMeeting, utt);
-    selectedBundle.utterances = nextUtterances;
-    selectedBundle.meeting = nextMeeting;
+    meetings = meetings.map((m) => (m.id === targetId ? { ...nextMeeting } : m));
     const keepSpeaker = noteSpeakerInput.value;
     const keepTag = noteTagSelect.value;
     noteForm.reset();
     noteSpeakerInput.value = keepSpeaker;
     noteTagSelect.value = keepTag;
     resetFormValidationState(noteForm);
-    meetings = meetings.map((m) => (m.id === nextMeeting.id ? { ...nextMeeting } : m));
+    if (selectedBundle && selectedBundle.meeting.id === targetId) {
+      selectedBundle.utterances = nextUtterances;
+      selectedBundle.meeting = nextMeeting;
+      renderSelectedMeeting();
+    }
     renderMeetingList();
-    renderSelectedMeeting();
     showToast(t(currentLang, "savedToast"));
     void sendRuntimeMessage({
       type: "MUTEJOT_NOTIFY_UPDATE",
       reason: "caption",
-      meetingId: nextMeeting.id,
+      meetingId: targetId,
     });
   } catch (err) {
     showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+  } finally {
+    isSubmittingNote = false;
+    noteSubmitBtn.disabled = false;
   }
 });
 
@@ -1470,20 +1547,30 @@ btnExpMd.addEventListener("click", () => {
 });
 
 btnExpDocx.addEventListener("click", async () => {
-  if (!selectedBundle) return;
-  const bytes = await buildMeetingDocx({
-    meeting: selectedBundle.meeting,
-    utterances: selectedBundle.utterances,
-    summary: selectedBundle.summaries[0] ?? null,
-    lang: currentLang,
-  });
-  const slug = slugifyFilename(selectedBundle.meeting.title);
-  downloadBlobViaAnchor(
-    new Blob([bytes as unknown as BlobPart], {
-      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    }),
-    `${slug}.docx`,
-  );
+  const targetBundle = selectedBundle;
+  if (!targetBundle || isExportingDocx) return;
+  isExportingDocx = true;
+  btnExpDocx.disabled = true;
+  try {
+    const bytes = await buildMeetingDocx({
+      meeting: targetBundle.meeting,
+      utterances: targetBundle.utterances,
+      summary: targetBundle.summaries[0] ?? null,
+      lang: currentLang,
+    });
+    const slug = slugifyFilename(targetBundle.meeting.title);
+    downloadBlobViaAnchor(
+      new Blob([bytes as unknown as BlobPart], {
+        type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      }),
+      `${slug}.docx`,
+    );
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : String(err));
+  } finally {
+    isExportingDocx = false;
+    btnExpDocx.disabled = !selectedBundle;
+  }
 });
 
 btnExpSrt.addEventListener("click", () => {
@@ -1578,8 +1665,10 @@ btnGenerate.addEventListener("click", () => {
   }
 
   // BYOK Mode: validate config & request origin permission synchronously inside click gesture
-  const originPattern = extractOriginPattern(byokSettings.baseUrl);
-  if (!originPattern || (byokSettings.provider !== "ollama" && !byokSettings.apiKey.trim())) {
+  const reqSettings: ByokSettings = { ...byokSettings, templateId: summaryTemplateId };
+  const reqLang = currentLang;
+  const originPattern = extractOriginPattern(reqSettings.baseUrl);
+  if (!originPattern || (reqSettings.provider !== "ollama" && !reqSettings.apiKey.trim())) {
     openByokDialog({ msg: t(currentLang, "byokNeedsConfig"), state: "err" });
     return;
   }
@@ -1601,20 +1690,26 @@ btnGenerate.addEventListener("click", () => {
       const md = await generateByokSummary(
         bundle.meeting,
         bundle.utterances,
-        { ...byokSettings, templateId: summaryTemplateId },
-        currentLang,
+        reqSettings,
+        reqLang,
         fetch,
         { signal: controller.signal },
       );
+      // Guard against writing an orphan summary if the meeting was deleted mid-request
+      const stillExists = await getMeeting(bundle.meeting.id).catch(() => null);
+      if (!stillExists) {
+        return;
+      }
       const rec: SummaryRecord = {
         id: createId("sum"),
         meetingId: bundle.meeting.id,
-        provider: byokSettings.provider,
-        model: byokSettings.model,
-        templateId: summaryTemplateId,
+        provider: reqSettings.provider,
+        model: reqSettings.model,
+        templateId: reqSettings.templateId,
         markdown: md,
         createdAt: Date.now(),
       };
+      await putSummary(rec);
       bundle.summaries.unshift(rec);
       // Keep UI in sync if user switched away and back to the same meeting while generating
       if (
@@ -1625,7 +1720,6 @@ btnGenerate.addEventListener("click", () => {
       ) {
         selectedBundle.summaries.unshift(rec);
       }
-      await putSummary(rec);
       void sendRuntimeMessage({ type: "MUTEJOT_NOTIFY_UPDATE", reason: "summary", meetingId: bundle.meeting.id });
       showToast(t(currentLang, "savedToast"));
     } catch (err) {
@@ -1749,13 +1843,22 @@ byokProviderSelect.addEventListener("change", () => {
 });
 
 btnClearKey.addEventListener("click", async () => {
+  const prevKey = byokSettings.apiKey;
   byokSettings.apiKey = "";
   byokApiKeyInput.value = "";
-  await saveByokSettings(byokSettings);
-  syncByokKeyStatus();
-  renderByokInlineHint();
-  // Show feedback INSIDE the modal top-layer instead of an inert toast hidden behind ::backdrop
-  setByokTestFeedback(t(currentLang, "byokKeyCleared"), "ok");
+  try {
+    await saveByokSettings(byokSettings);
+    syncByokKeyStatus();
+    renderByokInlineHint();
+    // Show feedback INSIDE the modal top-layer instead of an inert toast hidden behind ::backdrop
+    setByokTestFeedback(t(currentLang, "byokKeyCleared"), "ok");
+  } catch (err) {
+    byokSettings.apiKey = prevKey;
+    setByokTestFeedback(
+      isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err),
+      "err",
+    );
+  }
 });
 
 // IMPORTANT: Test Connection MUST call requestOriginPermissionSync() SYNCHRONOUSLY on click tick 1!
@@ -1830,17 +1933,25 @@ byokForm.addEventListener("submit", async (ev) => {
   }
 
   const typedKey = byokApiKeyInput.value.trim();
-  byokSettings = {
+  const nextSettings: ByokSettings = {
     provider: byokProviderSelect.value as ByokProvider,
     baseUrl: baseUrlVal,
     model: byokModelInput.value.trim(),
     apiKey: typedKey || byokSettings.apiKey,
     templateId: summaryTemplateId,
   };
-  await saveByokSettings(byokSettings);
-  dlgByok.close("save");
-  renderByokInlineHint();
-  showToast(t(currentLang, "savedToast"));
+  try {
+    await saveByokSettings(nextSettings);
+    byokSettings = nextSettings;
+    dlgByok.close("save");
+    renderByokInlineHint();
+    showToast(t(currentLang, "savedToast"));
+  } catch (err) {
+    setByokTestFeedback(
+      isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err),
+      "err",
+    );
+  }
 });
 
 // Theme & Language Controls

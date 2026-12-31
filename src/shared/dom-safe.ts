@@ -311,16 +311,31 @@ export function stripControlChars(input: string): string {
   return String(input).replace(CONTROL_CHARS_RE, "");
 }
 
+/**
+ * Slices a string to at most `maxUnits` UTF-16 code units without splitting a
+ * valid UTF-16 surrogate pair (e.g., astral emoji or CJK Extension B characters).
+ */
+export function safeSlice(input: string, maxUnits: number): string {
+  if (!input || maxUnits <= 0) return "";
+  if (input.length <= maxUnits) return input;
+  const lastCode = input.charCodeAt(maxUnits - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    return input.slice(0, maxUnits - 1);
+  }
+  return input.slice(0, maxUnits);
+}
+
 export function slugifyFilename(title: string, fallback = "mutejot-meeting"): string {
-  const cleaned = stripControlChars(String(title || ""))
-    .trim()
-    .replace(/[<>:"/\\|?*]+/g, " ")
-    .replace(/[^\p{L}\p{N}\s_-]+/gu, "")
-    .replace(/[\s_]+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64)
-    .replace(/[-.]+$/g, "");
+  const cleaned = safeSlice(
+    stripControlChars(String(title || ""))
+      .trim()
+      .replace(/[<>:"/\\|?*]+/g, " ")
+      .replace(/[^\p{L}\p{N}\s_-]+/gu, "")
+      .replace(/[\s_]+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-+|-+$/g, ""),
+    64,
+  ).replace(/[-.]+$/g, "");
   if (!cleaned) return fallback;
   if (WINDOWS_RESERVED_FILENAME_RE.test(cleaned)) {
     return `${fallback}-${cleaned.toLowerCase()}`;

@@ -453,7 +453,7 @@ function collectDirEntries(baseDir, excludedTopDirs = new Set()) {
   const entries = [];
   function walk(curr) {
     const items = fs.readdirSync(curr, { withFileTypes: true }).sort((a, b) =>
-      a.name.localeCompare(b.name),
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
     );
     for (const item of items) {
       const full = path.join(curr, item.name);

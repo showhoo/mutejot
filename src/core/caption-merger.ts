@@ -6,6 +6,7 @@
  * Merges in-place within an 8s same-speaker window when text extends a prefix, shares >= 0.55
  * overlap, or updates the same live DOM nodeKey; starts a new turn on speaker change or timeout.
  */
+import { safeSlice } from "../shared/dom-safe.js";
 import {
   createId,
   type RawCaptionInput,
@@ -39,7 +40,7 @@ function stripPunctuationForCompare(text: string): string {
 export function normalizeSpeakerName(raw: string): string {
   const cleaned = normalizeCaptionText(raw).replace(/[:：]+$/, "").trim();
   if (!cleaned) return "Speaker";
-  return cleaned.slice(0, 80);
+  return safeSlice(cleaned, 80);
 }
 
 /**
@@ -106,6 +107,13 @@ export function computeTextOverlap(prev: string, next: string): number {
   while (commonPrefix < minLen && a.charCodeAt(commonPrefix) === b.charCodeAt(commonPrefix)) {
     commonPrefix++;
   }
+  // Never count a shared UTF-16 high surrogate of two distinct astral emoji as a prefix match
+  if (commonPrefix > 0) {
+    const lastMatched = a.charCodeAt(commonPrefix - 1);
+    if (lastMatched >= 0xd800 && lastMatched <= 0xdbff) {
+      commonPrefix--;
+    }
+  }
   const prefixRatio = b.length >= a.length * 0.8 ? commonPrefix / minLen : commonPrefix / maxLen;
 
   // Token / CJK-bigram overlap
@@ -164,16 +172,15 @@ export class CaptionMerger {
 
   constructor(options: CaptionMergerOptions) {
     this.meetingId = options.meetingId;
-    this.startedAt = options.startedAt;
+    this.startedAt = Number.isFinite(options.startedAt) ? options.startedAt : Date.now();
     this.windowMs = options.windowMs ?? DEFAULT_MERGE_WINDOW_MS;
     this.overlapThreshold = options.overlapThreshold ?? DEFAULT_OVERLAP_THRESHOLD;
     if (options.initialUtterances?.length) {
       this.utterances = options.initialUtterances.map((u) => ({ ...u }));
       for (const u of this.utterances) {
-        this.lastUpdatedAtById.set(u.id, u.timestampMs);
-        const wc = countWords(u.text);
-        this.wordCountById.set(u.id, wc);
-        this.totalWordCount += wc;
+        const ts = Number.isFinite(u.timestampMs) ? u.timestampMs : this.startedAt;
+        this.lastUpdatedAtById.set(u.id, ts);
+        this.updateWordCountFor(u.id, u.text);
         if (u.speaker && !this.participantSet.has(u.speaker)) {
           this.participantSet.add(u.speaker);
           this.participantOrder.push(u.speaker);
@@ -230,14 +237,42 @@ export class CaptionMerger {
         const candidate = this.utterances[i]!;
         if (candidate.nodeKey === nodeKey && candidate.speaker.toLowerCase() === speaker.toLowerCase()) {
           const lastTouch = this.lastUpdatedAtById.get(candidate.id) ?? candidate.timestampMs;
-          if (ts - lastTouch <= this.windowMs * 2) {
+          const deltaMs = ts - lastTouch;
+          if (deltaMs >= -2_000 && deltaMs <= this.windowMs * 2) {
             if (candidate.text === text) {
               return { action: "ignored", utterance: null };
             }
-            candidate.text = text;
-            this.updateWordCountFor(candidate.id, text);
-            this.lastUpdatedAtById.set(candidate.id, ts);
-            return { action: "updated", utterance: { ...candidate } };
+
+            const prevNorm = stripPunctuationForCompare(candidate.text);
+            const hasCjk = CJK_TEST_RE.test(prevNorm) || CJK_TEST_RE.test(nextNorm);
+
+            // Guard against stale truncated prefixes re-emitted on the same DOM node
+            if (
+              prevNorm &&
+              nextNorm &&
+              prevNorm.startsWith(nextNorm) &&
+              (prevNorm.length - nextNorm.length > (hasCjk ? 1 : 4) ||
+                nextNorm.length < prevNorm.length * 0.85)
+            ) {
+              return { action: "ignored", utterance: null };
+            }
+
+            // Pure extension or genuine in-place revision on the same live DOM node
+            const isExtension = Boolean(nextNorm && prevNorm && nextNorm.startsWith(prevNorm));
+            const isEarlyStub = prevNorm.length <= (hasCjk ? 4 : 12);
+            const isRevision =
+              nextNorm.length >= prevNorm.length * 0.65 &&
+              (isEarlyStub || computeTextOverlap(candidate.text, text) >= 0.4);
+
+            if (isExtension || isRevision) {
+              candidate.text = text;
+              this.updateWordCountFor(candidate.id, text);
+              this.lastUpdatedAtById.set(candidate.id, ts);
+              return { action: "updated", utterance: { ...candidate } };
+            }
+            // Otherwise the DOM node (e.g., virtualized list item or fallback container root) was
+            // recycled for a completely new unrelated sentence — do not destroy the prior turn.
+            break;
           }
         }
       }
@@ -319,19 +354,20 @@ export class CaptionMerger {
     const cleanText = normalizeCaptionText(text);
     if (!cleanText) return null;
     const cleanSpeaker = normalizeSpeakerName(speaker);
-    const relativeSec = Math.max(0, Math.round((timestampMs - this.startedAt) / 1000));
+    const ts = Number.isFinite(timestampMs) ? timestampMs : Date.now();
+    const relativeSec = Math.max(0, Math.round((ts - this.startedAt) / 1000));
     const item: UtteranceRecord = {
       id: createId("utt"),
       meetingId: this.meetingId,
       speaker: cleanSpeaker,
       text: cleanText,
-      timestampMs,
+      timestampMs: ts,
       relativeSec,
       tag,
       pinned: tag === "highlight",
     };
     this.utterances.push(item);
-    this.lastUpdatedAtById.set(item.id, timestampMs);
+    this.lastUpdatedAtById.set(item.id, ts);
     this.updateWordCountFor(item.id, cleanText);
     this.recordParticipant(cleanSpeaker);
     return { ...item };

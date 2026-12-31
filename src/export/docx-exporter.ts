@@ -136,6 +136,13 @@ function utteranceParagraphXml(u: UtteranceRecord, lang: UiLanguage): string {
   const ts = `[${formatRelativeTime(u.relativeSec)}] `;
   const speakerPart = `${u.speaker}`;
   const tagPart = u.tag !== "none" ? ` [${getTagLabel(u.tag, lang)}]` : "";
+  const textLines = String(u.text || "").split(/\r?\n/);
+  const textRuns = textLines
+    .map(
+      (line, idx) =>
+        `${idx > 0 ? "<w:br/>" : ""}<w:t xml:space="preserve">${idx === 0 ? ": " : ""}${escapeXml(line)}</w:t>`,
+    )
+    .join("");
   return [
     "<w:p>",
     '  <w:pPr><w:spacing w:after="100"/></w:pPr>',
@@ -144,7 +151,7 @@ function utteranceParagraphXml(u: UtteranceRecord, lang: UiLanguage): string {
     tagPart
       ? `  <w:r><w:rPr><w:b/><w:color w:val="0D9488"/><w:sz w:val="18"/></w:rPr><w:t xml:space="preserve">${escapeXml(tagPart)}</w:t></w:r>`
       : "",
-    `  <w:r><w:t xml:space="preserve">: ${escapeXml(u.text)}</w:t></w:r>`,
+    `  <w:r>${textRuns}</w:r>`,
     "</w:p>",
   ]
     .filter(Boolean)

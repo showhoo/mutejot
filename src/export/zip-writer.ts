@@ -116,12 +116,13 @@ const SIG_CENTRAL_DIR = 0x02014b50;
 const SIG_EOCD = 0x06054b50;
 
 function dateToDos(d: Date): { dosTime: number; dosDate: number } {
-  const year = Math.max(1980, Math.min(2107, d.getFullYear()));
-  const month = d.getMonth() + 1;
-  const day = d.getDate();
-  const hours = d.getHours();
-  const minutes = d.getMinutes();
-  const seconds = Math.floor(d.getSeconds() / 2);
+  const safe = Number.isFinite(d.getTime()) ? d : new Date(2026, 0, 1);
+  const year = Math.max(1980, Math.min(2107, safe.getFullYear()));
+  const month = safe.getMonth() + 1;
+  const day = safe.getDate();
+  const hours = safe.getHours();
+  const minutes = safe.getMinutes();
+  const seconds = Math.floor(safe.getSeconds() / 2);
 
   const dosTime = ((hours & 0x1f) << 11) | ((minutes & 0x3f) << 5) | (seconds & 0x1f);
   const dosDate = (((year - 1980) & 0x7f) << 9) | ((month & 0x0f) << 5) | (day & 0x1f);

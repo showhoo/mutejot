@@ -66,6 +66,9 @@ let selectedTagFilter: UtteranceTag | "all" = "all";
 let searchQuery = "";
 let latestSummaryMd = "";
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let refreshSeq = 0;
+let isTogglingCapture = false;
+let isSubmittingNote = false;
 
 const titleEl = document.getElementById("sb-title")!;
 const subtitleEl = document.getElementById("sb-subtitle")!;
@@ -131,8 +134,10 @@ async function toggleUtteranceTag(u: UtteranceRecord, tag: Exclude<UtteranceTag,
   const updated: UtteranceRecord = { ...u, tag: nextTag, pinned: nextTag === "highlight" };
   try {
     await putUtterance(updated);
-    utterances = utterances.map((item) => (item.id === u.id ? updated : item));
-    renderTranscript();
+    if (currentMeeting?.id === u.meetingId) {
+      utterances = utterances.map((item) => (item.id === u.id ? updated : item));
+      renderTranscript();
+    }
     void sendRuntimeMessage({
       type: "MUTEJOT_NOTIFY_UPDATE",
       reason: "tag",
@@ -334,21 +339,27 @@ function render(autoScrollIfAtBottom = false): void {
 }
 
 async function refresh(autoScrollIfAtBottom = false): Promise<void> {
+  const seq = ++refreshSeq;
   const stateRes = await sendRuntimeMessage({ type: "MUTEJOT_GET_ACTIVE_STATE" });
+  if (seq !== refreshSeq) return;
   if (stateRes.state) activeState = stateRes.state;
 
   let resolvedMeeting: MeetingRecord | null = null;
   if (activeState.meetingId) {
     resolvedMeeting = await getMeeting(activeState.meetingId).catch(() => null);
+    if (seq !== refreshSeq) return;
   }
   if (!resolvedMeeting) {
     const all = await listMeetings().catch(() => [] as MeetingRecord[]);
+    if (seq !== refreshSeq) return;
     resolvedMeeting = all[0] ?? null;
   }
 
   if (resolvedMeeting) {
+    const nextUtterances = await listUtterancesByMeeting(resolvedMeeting.id).catch(() => []);
+    if (seq !== refreshSeq) return;
     currentMeeting = resolvedMeeting;
-    utterances = await listUtterancesByMeeting(resolvedMeeting.id).catch(() => []);
+    utterances = nextUtterances;
   } else {
     currentMeeting = null;
     utterances = [];
@@ -377,10 +388,17 @@ btnHub.addEventListener("click", () => {
 });
 
 btnPause.addEventListener("click", async () => {
-  const action = activeState.status === "paused" ? "resume" : "pause";
-  const res = await sendRuntimeMessage({ type: "MUTEJOT_TOGGLE_CAPTURE", action });
-  if (res.state) activeState = res.state;
-  render();
+  if (isTogglingCapture) return;
+  isTogglingCapture = true;
+  btnPause.disabled = true;
+  try {
+    const action = activeState.status === "paused" ? "resume" : "pause";
+    const res = await sendRuntimeMessage({ type: "MUTEJOT_TOGGLE_CAPTURE", action });
+    if (res.state) activeState = res.state;
+  } finally {
+    isTogglingCapture = false;
+    render();
+  }
 });
 
 btnSummary.addEventListener("click", () => {
@@ -417,6 +435,7 @@ noteInput.addEventListener("input", () => {
 
 noteForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
+  if (isSubmittingNote) return;
   const text = noteInput.value.trim();
   if (!text) {
     noteInput.setCustomValidity(t(currentLang, "noteRequiredError"));
@@ -427,22 +446,29 @@ noteForm.addEventListener("submit", async (ev) => {
     focusFirstInvalidField(noteForm);
     return;
   }
-  const tag = (noteTagSelect.value as UtteranceTag) || "none";
-  const res = await sendRuntimeMessage({
-    type: "MUTEJOT_ADD_MANUAL_UTTERANCE",
-    meetingId: currentMeeting?.id,
-    speaker: currentLang === "zh-CN" ? "我" : "You",
-    text,
-    tag,
-    lang: currentLang,
-  });
-  if (res.ok) {
-    noteForm.reset();
-    resetFormValidationState(noteForm);
-    showToast(t(currentLang, "savedToast"));
-    await refresh(true);
-  } else if (res.error) {
-    showToast(res.error);
+  isSubmittingNote = true;
+  noteSubmit.disabled = true;
+  try {
+    const tag = (noteTagSelect.value as UtteranceTag) || "none";
+    const res = await sendRuntimeMessage({
+      type: "MUTEJOT_ADD_MANUAL_UTTERANCE",
+      meetingId: currentMeeting?.id,
+      speaker: currentLang === "zh-CN" ? "我" : "You",
+      text,
+      tag,
+      lang: currentLang,
+    });
+    if (res.ok) {
+      noteForm.reset();
+      resetFormValidationState(noteForm);
+      showToast(t(currentLang, "savedToast"));
+      await refresh(true);
+    } else if (res.error) {
+      showToast(res.error);
+    }
+  } finally {
+    isSubmittingNote = false;
+    noteSubmit.disabled = false;
   }
 });
 

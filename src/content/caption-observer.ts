@@ -169,19 +169,27 @@ function initCaptionObserver(): void {
   let lastPayloadFingerprint = "";
   let lastSentAt = 0;
   let currentRoute = extractMeetingRoute(window.location.href);
+  let routeSeq = 0;
   let rafId: number | null = null;
   let throttleTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingScan = false;
+  let isTogglingPause = false;
+  let disposed = false;
   const SCAN_THROTTLE_MS = 180;
+
+  const runtimeApi = (globalThis as any).browser?.runtime ?? (globalThis as any).chrome?.runtime;
+  const hadRuntimeId = Boolean(runtimeApi?.id);
 
   // Load persisted UI language preference & react to live language toggles
   void loadLanguagePreference(lang).then((savedLang) => {
+    if (disposed) return;
     if (savedLang !== lang) {
       lang = savedLang;
       renderPill();
     }
   });
-  subscribeLanguagePreference((nextLang) => {
+  const unsubscribeLang = subscribeLanguagePreference((nextLang) => {
+    if (disposed) return;
     if (nextLang !== lang) {
       lang = nextLang;
       renderPill();
@@ -302,15 +310,22 @@ function initCaptionObserver(): void {
       aria: { pressed: paused },
       on: {
         click: async () => {
-          const res = await sendRuntimeMessage({
-            type: "MUTEJOT_TOGGLE_CAPTURE",
-            action: paused ? "resume" : "pause",
-          });
-          if (res.state) {
-            syncFromState(res.state);
-          } else {
-            paused = !paused;
-            renderPill();
+          if (isTogglingPause || disposed) return;
+          isTogglingPause = true;
+          try {
+            const res = await sendSafeMessage({
+              type: "MUTEJOT_TOGGLE_CAPTURE",
+              action: paused ? "resume" : "pause",
+            });
+            if (disposed) return;
+            if (res?.state) {
+              syncFromState(res.state);
+            } else if (res) {
+              paused = !paused;
+              renderPill();
+            }
+          } finally {
+            isTogglingPause = false;
           }
         },
       },
@@ -329,8 +344,8 @@ function initCaptionObserver(): void {
         text: `⭐ ${t(lang, "quickHighlight")}`,
         on: {
           click: async () => {
-            const res = await sendRuntimeMessage({ type: "MUTEJOT_QUICK_TAG", tag: "highlight" });
-            showFlash(res.ok ? "⭐" : t(lang, "noActiveLineToast"));
+            const res = await sendSafeMessage({ type: "MUTEJOT_QUICK_TAG", tag: "highlight" });
+            if (!disposed && res) showFlash(res.ok ? "⭐" : t(lang, "noActiveLineToast"));
           },
         },
       }),
@@ -339,8 +354,8 @@ function initCaptionObserver(): void {
         text: `✅ ${t(lang, "quickAction")}`,
         on: {
           click: async () => {
-            const res = await sendRuntimeMessage({ type: "MUTEJOT_QUICK_TAG", tag: "action" });
-            showFlash(res.ok ? "✅" : t(lang, "noActiveLineToast"));
+            const res = await sendSafeMessage({ type: "MUTEJOT_QUICK_TAG", tag: "action" });
+            if (!disposed && res) showFlash(res.ok ? "✅" : t(lang, "noActiveLineToast"));
           },
         },
       }),
@@ -350,7 +365,7 @@ function initCaptionObserver(): void {
         text: `▤ ${t(lang, "openHub")}`,
         on: {
           click: () => {
-            void sendRuntimeMessage({ type: "MUTEJOT_OPEN_HUB" });
+            void sendSafeMessage({ type: "MUTEJOT_OPEN_HUB" });
           },
         },
       }),
@@ -394,10 +409,26 @@ function initCaptionObserver(): void {
     return captions.map((c) => `${c.nodeKey}|${c.speaker}|${c.text}`).join("\n");
   }
 
+  async function sendSafeMessage(msg: RuntimeMessage) {
+    if (disposed) return null;
+    if (hadRuntimeId && !runtimeApi?.id) {
+      teardown();
+      return null;
+    }
+    const res = await sendRuntimeMessage(msg);
+    if (res.error && /extension context invalidated/i.test(res.error)) {
+      teardown();
+      return null;
+    }
+    return res;
+  }
+
   function handleRouteTransitionIfNeeded(): boolean {
+    if (disposed) return false;
     const nextRoute = extractMeetingRoute(window.location.href);
     if (!nextRoute || nextRoute === currentRoute) return false;
     currentRoute = nextRoute;
+    const reqRouteSeq = ++routeSeq;
     lastPayloadFingerprint = "";
     lastSentAt = 0;
     captionsDetected = false;
@@ -405,27 +436,31 @@ function initCaptionObserver(): void {
     speakerCount = 0;
     paused = false;
     renderPill();
-    void sendRuntimeMessage({
+    void sendSafeMessage({
       type: "MUTEJOT_SESSION_HELLO",
       platform: platform!,
       title: extractMeetingTitle(platform!, document),
       url: window.location.href,
     }).then((res) => {
-      if (res?.state) syncFromState(res.state);
+      if (!disposed && reqRouteSeq === routeSeq && res?.state) {
+        syncFromState(res.state);
+      }
     });
     return true;
   }
 
   function scanAndSend(forceStatus = false): void {
+    if (disposed) return;
     handleRouteTransitionIfNeeded();
-    if (paused) return;
+    if (disposed || paused) return;
+    const reqRouteSeq = routeSeq;
     const extraction = extractCaptionsFromDocument(platform!, document);
     const prevDetected = captionsDetected;
     captionsDetected = extraction.containerFound || extraction.captions.length > 0;
 
     if (captionsDetected !== prevDetected) {
       renderPill();
-      void sendRuntimeMessage({
+      void sendSafeMessage({
         type: "MUTEJOT_CAPTION_STATUS",
         platform: platform!,
         containerFound: captionsDetected,
@@ -434,7 +469,7 @@ function initCaptionObserver(): void {
 
     if (extraction.captions.length === 0) {
       if (forceStatus) {
-        void sendRuntimeMessage({
+        void sendSafeMessage({
           type: "MUTEJOT_CAPTION_STATUS",
           platform: platform!,
           containerFound: extraction.containerFound,
@@ -451,7 +486,7 @@ function initCaptionObserver(): void {
     lastPayloadFingerprint = fp;
     lastSentAt = now;
 
-    void sendRuntimeMessage({
+    void sendSafeMessage({
       type: "MUTEJOT_CAPTION_EVENT",
       platform: platform!,
       title: extractMeetingTitle(platform!, document),
@@ -460,14 +495,14 @@ function initCaptionObserver(): void {
       containerFound: extraction.containerFound,
       timestampMs: now,
     }).then((res) => {
-      if (res?.state) {
+      if (!disposed && reqRouteSeq === routeSeq && res?.state) {
         syncFromState(res.state);
       }
     });
   }
 
   function scheduleScan(): void {
-    if (paused) return;
+    if (disposed || paused) return;
     if (throttleTimer !== null) {
       pendingScan = true;
       return;
@@ -475,10 +510,11 @@ function initCaptionObserver(): void {
     if (rafId !== null) return;
     rafId = window.requestAnimationFrame(() => {
       rafId = null;
+      if (disposed) return;
       scanAndSend(false);
       throttleTimer = setTimeout(() => {
         throttleTimer = null;
-        if (pendingScan) {
+        if (!disposed && pendingScan) {
           pendingScan = false;
           scheduleScan();
         }
@@ -487,32 +523,41 @@ function initCaptionObserver(): void {
   }
 
   // Register background command listener
-  const runtimeApi = (globalThis as any).browser?.runtime ?? (globalThis as any).chrome?.runtime;
-  runtimeApi?.onMessage?.addListener?.((msg: RuntimeMessage) => {
+  const onRuntimeMessage = (msg: RuntimeMessage) => {
+    if (disposed) return;
     if (msg?.type === "MUTEJOT_HUD_COMMAND") {
-      if (msg.command === "sync" && msg.state) {
+      if (
+        msg.command === "sync" &&
+        msg.state &&
+        (!msg.state.meetingRoute || msg.state.meetingRoute === currentRoute)
+      ) {
         syncFromState(msg.state);
       } else if (msg.command === "flash" && msg.flashText) {
         showFlash(msg.flashText);
       }
     }
-  });
+  };
+  runtimeApi?.onMessage?.addListener?.(onRuntimeMessage);
 
   // Mount HUD and announce session to background
   mountHost();
   renderPill();
 
-  void sendRuntimeMessage({
+  const initialRouteSeq = routeSeq;
+  void sendSafeMessage({
     type: "MUTEJOT_SESSION_HELLO",
     platform,
     title: extractMeetingTitle(platform, document),
     url: window.location.href,
   }).then((res) => {
-    if (res?.state) syncFromState(res.state);
+    if (!disposed && initialRouteSeq === routeSeq && res?.state) {
+      syncFromState(res.state);
+    }
   });
 
   // Observe caption DOM mutations without blocking the meeting main thread
   const observer = new MutationObserver((mutations) => {
+    if (disposed) return;
     // Ignore mutations originating from our own host
     for (const m of mutations) {
       if (m.target === host || host.contains(m.target)) continue;
@@ -539,28 +584,49 @@ function initCaptionObserver(): void {
 
   // Gentle periodic check for CC status, SPA route changes & late-mounted caption regions
   const pollTimer = window.setInterval(() => {
+    if (disposed) return;
+    if (hadRuntimeId && !runtimeApi?.id) {
+      teardown();
+      return;
+    }
     mountHost();
     scanAndSend(false);
   }, 2500);
+
+  function teardown(): void {
+    if (disposed) return;
+    disposed = true;
+    observer.disconnect();
+    window.clearInterval(pollTimer);
+    window.removeEventListener("popstate", onRouteEvent);
+    window.removeEventListener("hashchange", onRouteEvent);
+    try {
+      runtimeApi?.onMessage?.removeListener?.(onRuntimeMessage);
+    } catch {
+      // ignore invalidated runtime
+    }
+    unsubscribeLang();
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (throttleTimer) {
+      clearTimeout(throttleTimer);
+      throttleTimer = null;
+    }
+    if (flashTimer) {
+      clearTimeout(flashTimer);
+      flashTimer = null;
+    }
+    host.remove();
+    win.__mutejotObserverInstalled = false;
+  }
 
   // Initial scan in case captions were already active before content script ran
   scanAndSend(true);
 
   // Clean up observer, timers, listeners, and rAF on page unload
-  window.addEventListener(
-    "pagehide",
-    () => {
-      observer.disconnect();
-      window.clearInterval(pollTimer);
-      window.removeEventListener("popstate", onRouteEvent);
-      window.removeEventListener("hashchange", onRouteEvent);
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
-      if (throttleTimer) clearTimeout(throttleTimer);
-      if (flashTimer) clearTimeout(flashTimer);
-      win.__mutejotObserverInstalled = false;
-    },
-    { once: true },
-  );
+  window.addEventListener("pagehide", teardown, { once: true });
 }
 
 if (document.readyState === "loading") {

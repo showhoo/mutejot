@@ -30,46 +30,67 @@ export function formatVttTimestamp(totalMs: number): string {
   return formatSrtTimestamp(totalMs).replace(",", ".");
 }
 
-function computeCueRangeMs(
+function computeCueTimings(
   utterances: readonly UtteranceRecord[],
-  index: number,
-  baseStartMs: number,
-): { startMs: number; endMs: number } {
-  const curr = utterances[index]!;
-  const startMs = Math.max(0, curr.relativeSec * 1000);
-  const words = Math.max(1, countWords(curr.text));
-  const naturalDurationMs = Math.min(10_000, Math.max(1_800, Math.round((words / 2.6) * 1000)));
+): Array<{ startMs: number; endMs: number }> {
+  const rawStarts = utterances.map((u) =>
+    Number.isFinite(u.relativeSec) ? Math.max(0, Math.round(u.relativeSec * 1000)) : 0,
+  );
+  const timings: Array<{ startMs: number; endMs: number }> = [];
+  let prevEndMs = 0;
 
-  let endMs = startMs + naturalDurationMs;
-  const next = utterances[index + 1];
-  if (next) {
-    const nextStartMs = Math.max(
-      startMs + 500,
-      next.relativeSec * 1000 > startMs
-        ? next.relativeSec * 1000
-        : Math.max(0, next.timestampMs - baseStartMs),
-    );
-    if (nextStartMs > startMs) {
-      endMs = Math.min(endMs, Math.max(startMs + 500, nextStartMs - 100));
+  for (let i = 0; i < utterances.length; i++) {
+    const curr = utterances[i]!;
+    const startMs = Math.max(rawStarts[i] ?? 0, prevEndMs);
+    const words = Math.max(1, countWords(curr.text || ""));
+    const naturalDurationMs = Math.min(10_000, Math.max(1_800, Math.round((words / 2.6) * 1000)));
+
+    let endMs = startMs + naturalDurationMs;
+    const nextRawStartMs = i + 1 < rawStarts.length ? rawStarts[i + 1]! : undefined;
+    if (nextRawStartMs !== undefined && nextRawStartMs > startMs) {
+      endMs = Math.min(endMs, Math.max(startMs + 500, nextRawStartMs - 100));
     }
+    if (endMs <= startMs) {
+      endMs = startMs + 500;
+    }
+
+    timings.push({ startMs, endMs });
+    prevEndMs = endMs;
   }
-  return { startMs, endMs };
+
+  return timings;
+}
+
+function sanitizeSrtCueFragment(raw: string): string {
+  return String(raw || "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/-->/g, "->")
+    .trim();
 }
 
 function cleanCueText(speaker: string, text: string): string {
-  const safeSpeaker = speaker.replace(/[\r\n]+/g, " ").trim();
-  const safeText = text.replace(/[\r\n]+/g, " ").trim();
+  const safeSpeaker = sanitizeSrtCueFragment(speaker);
+  const safeText = sanitizeSrtCueFragment(text);
   return safeSpeaker ? `${safeSpeaker}: ${safeText}` : safeText;
+}
+
+function escapeVttCueText(raw: string): string {
+  return String(raw || "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .trim();
 }
 
 export function exportSrt(utterances: readonly UtteranceRecord[]): string {
   if (!utterances.length) return "";
-  const baseStartMs = utterances[0]!.timestampMs;
+  const timings = computeCueTimings(utterances);
   const blocks: string[] = [];
 
   for (let i = 0; i < utterances.length; i++) {
     const u = utterances[i]!;
-    const { startMs, endMs } = computeCueRangeMs(utterances, i, baseStartMs);
+    const { startMs, endMs } = timings[i]!;
     blocks.push(
       [
         String(i + 1),
@@ -82,20 +103,26 @@ export function exportSrt(utterances: readonly UtteranceRecord[]): string {
 }
 
 export function exportVtt(utterances: readonly UtteranceRecord[], meetingTitle?: string): string {
-  const header = meetingTitle?.trim()
-    ? `WEBVTT - ${meetingTitle.replace(/[\r\n]+/g, " ").trim()}`
-    : "WEBVTT";
+  const safeTitle = String(meetingTitle || "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/-->/g, "->")
+    .trim();
+  const header = safeTitle ? `WEBVTT - ${safeTitle}` : "WEBVTT";
 
   if (!utterances.length) return `${header}\n`;
 
-  const baseStartMs = utterances[0]!.timestampMs;
+  const timings = computeCueTimings(utterances);
   const blocks: string[] = [header];
 
   for (let i = 0; i < utterances.length; i++) {
     const u = utterances[i]!;
-    const { startMs, endMs } = computeCueRangeMs(utterances, i, baseStartMs);
-    const safeSpeaker = u.speaker.replace(/[<>]/g, "").replace(/[\r\n]+/g, " ").trim();
-    const safeText = u.text.replace(/[\r\n]+/g, " ").trim();
+    const { startMs, endMs } = timings[i]!;
+    const safeSpeaker = String(u.speaker || "")
+      .replace(/[\r\n]+/g, " ")
+      .replace(/-->/g, "->")
+      .replace(/[<>&]/g, "")
+      .trim();
+    const safeText = escapeVttCueText(u.text);
     blocks.push(
       [
         String(i + 1),

@@ -9,6 +9,7 @@
  * Pure DOM queries — testable both in Node with mock DOM trees and in live Blink/Gecko browsers.
  */
 import { normalizeCaptionText, normalizeSpeakerName } from "../core/caption-merger.js";
+import { safeSlice } from "../shared/dom-safe.js";
 import type {
   CaptionExtractionResult,
   ExtractedCaption,
@@ -21,6 +22,19 @@ export interface QueryableNode {
   querySelector(selector: string): QueryableNode | null;
   querySelectorAll(selector: string): ArrayLike<QueryableNode>;
   getAttribute?(name: string): string | null;
+  contains?(other: never): boolean;
+}
+
+function nodeContains(
+  parent: QueryableNode | null | undefined,
+  child: QueryableNode | null | undefined,
+): boolean {
+  if (!parent || !child || typeof parent.contains !== "function") return false;
+  try {
+    return Boolean((parent.contains as (other: QueryableNode) => boolean).call(parent, child));
+  } catch {
+    return false;
+  }
 }
 
 export interface DocumentLike extends QueryableNode {
@@ -61,7 +75,7 @@ export function extractMeetingTitle(platform: MeetingPlatform, doc: DocumentLike
     };
     cleaned = fallbackMap[platform];
   }
-  return cleaned.slice(0, 120);
+  return safeSlice(cleaned, 120);
 }
 
 const nodeKeyMap = new WeakMap<object, string>();
@@ -153,7 +167,11 @@ function extractGoogleMeetCaptions(doc: DocumentLike): CaptionExtractionResult {
     return { platform: "google-meet", containerFound: false, captions: [] };
   }
 
-  const blocks = queryAllFirstMatch(container, MEET_BLOCK_SELECTORS);
+  const rawBlocks = queryAllFirstMatch(container, MEET_BLOCK_SELECTORS);
+  // Deduplicate nested descendant matches (e.g., outer & inner [data-sender-name] nodes)
+  const blocks = rawBlocks.filter(
+    (b) => !rawBlocks.some((other) => other !== b && nodeContains(other, b)),
+  );
   const captions: ExtractedCaption[] = [];
 
   if (blocks.length > 0) {
@@ -169,7 +187,10 @@ function extractGoogleMeetCaptions(doc: DocumentLike): CaptionExtractionResult {
       } else {
         const full = normalizeCaptionText(block.textContent || "");
         const spkClean = normalizeCaptionText(rawSpeaker);
-        rawText = spkClean && full.startsWith(spkClean) ? full.slice(spkClean.length).trim() : full;
+        rawText =
+          spkClean && full.startsWith(spkClean)
+            ? full.slice(spkClean.length).replace(/^[:：\s]+/, "").trim()
+            : full;
       }
 
       const text = normalizeCaptionText(rawText);
@@ -245,7 +266,10 @@ function extractTeamsCaptions(doc: DocumentLike): CaptionExtractionResult {
       if (!rawText) {
         const full = normalizeCaptionText(item.textContent || "");
         const spkClean = normalizeCaptionText(rawSpeaker);
-        rawText = spkClean && full.startsWith(spkClean) ? full.slice(spkClean.length).trim() : full;
+        rawText =
+          spkClean && full.startsWith(spkClean)
+            ? full.slice(spkClean.length).replace(/^[:：\s]+/, "").trim()
+            : full;
       }
       const text = normalizeCaptionText(rawText);
       if (!text) continue;
@@ -322,12 +346,32 @@ function extractZoomCaptions(doc: DocumentLike): CaptionExtractionResult {
     for (const item of items) {
       const speakerEl = queryFirst(item, ZOOM_SPEAKER_SELECTORS);
       const rawSpeaker = normalizeCaptionText(speakerEl?.textContent || "");
-      const textEl = queryFirst(item, ZOOM_TEXT_SELECTORS);
+
+      // Find the first text node that is neither speakerEl itself nor nested inside/wrapping speakerEl
+      let textEl: QueryableNode | null = null;
+      for (const sel of ZOOM_TEXT_SELECTORS) {
+        let candidates: QueryableNode[] = [];
+        try {
+          candidates = Array.from(item.querySelectorAll(sel));
+        } catch {
+          candidates = [];
+        }
+        const match = candidates.find(
+          (node) =>
+            node !== speakerEl &&
+            !nodeContains(speakerEl, node) &&
+            !nodeContains(node, speakerEl),
+        );
+        if (match) {
+          textEl = match;
+          break;
+        }
+      }
 
       let speaker = rawSpeaker;
       let text = "";
 
-      if (textEl && textEl !== speakerEl) {
+      if (textEl) {
         text = normalizeCaptionText(textEl.textContent || "");
       }
       if (!text) {

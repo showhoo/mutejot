@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   analyzeMeetingOffline,
+  buildByokPrompt,
   detectActionOwner,
   detectDeadline,
   extractKeyTopics,
@@ -13,8 +14,14 @@ import {
   testByokConnection,
 } from "../src/ai/summarizer.js";
 import {
+  extractCaptionsFromDocument,
+  type DocumentLike,
+  type QueryableNode,
+} from "../src/content/platform-adapters.js";
+import {
   CaptionMerger,
   computeTextOverlap,
+  normalizeSpeakerName,
 } from "../src/core/caption-merger.js";
 import {
   createSampleMeetingBundle,
@@ -23,14 +30,17 @@ import {
 import { buildMeetingDocx } from "../src/export/docx-exporter.js";
 import { exportInteractiveHtml } from "../src/export/html-exporter.js";
 import { exportMarkdown } from "../src/export/markdown-exporter.js";
-import { decodeUtf8, readZipEntries } from "../src/export/zip-writer.js";
-import { slugifyFilename } from "../src/shared/dom-safe.js";
+import { exportSrt, exportVtt } from "../src/export/srt-vtt-exporter.js";
+import { buildZip, decodeUtf8, readZipEntries } from "../src/export/zip-writer.js";
+import { safeSlice, slugifyFilename } from "../src/shared/dom-safe.js";
 import {
   extractMeetingRoute,
   extractOriginPattern,
   normalizeByokBaseUrl,
   openSidebarSync,
   requestOriginPermissionSync,
+  subscribeLanguagePreference,
+  subscribeThemePreference,
 } from "../src/shared/platform.js";
 import {
   formatIsoDate,
@@ -39,7 +49,9 @@ import {
   type UtteranceRecord,
 } from "../src/shared/types.js";
 import {
+  deleteMeetingCascade,
   isQuotaExceededError,
+  openMeetingDb,
   parseMeetingBackupJson,
   recomputeMeetingMetadata,
   renameSpeakerInUtterances,
@@ -564,4 +576,562 @@ test("UX audit helpers: BYOK URL normalization, batch speaker rename, metadata r
   const docXml = decodeUtf8((await readZipEntries(docxBytes)).get("word/document.xml")!);
   assert.match(docXml, /Next Steps/);
   assert.match(docXml, /1\. Confirm release build/);
+});
+
+test("Audit Regression: CaptionMerger nodeKey truncation/recycle safety, NaN timestamps, and UTF-16 surrogate slicing", () => {
+  const base = 1_750_000_000_000;
+  const merger = new CaptionMerger({ meetingId: "mtg_nk", startedAt: base });
+
+  merger.ingest({
+    speaker: "Alice",
+    text: "Enterprise clients want strictly local offline notes",
+    timestampMs: base + 1000,
+    nodeKey: "zoom-root:1",
+  });
+
+  // Stale truncated prefix on the SAME nodeKey must be ignored (never truncate full caption!)
+  const staleTrunc = merger.ingest({
+    speaker: "Alice",
+    text: "Enterprise clients",
+    timestampMs: base + 2000,
+    nodeKey: "zoom-root:1",
+  });
+  assert.equal(staleTrunc.action, "ignored");
+  assert.equal(
+    merger.getUtterances()[0]!.text,
+    "Enterprise clients want strictly local offline notes",
+  );
+
+  // Completely unrelated new sentence on recycled nodeKey / fallback container must APPEND, not overwrite!
+  const newTurn = merger.ingest({
+    speaker: "Alice",
+    text: "Next topic is Q4 budget approval and hiring headcount",
+    timestampMs: base + 4000,
+    nodeKey: "zoom-root:1",
+  });
+  assert.equal(newTurn.action, "appended");
+  assert.equal(merger.getUtteranceCount(), 2);
+
+  // NaN startedAt & NaN appendManual timestampMs must never emit NaN relativeSec / timestampMs
+  const nanMerger = new CaptionMerger({ meetingId: "mtg_nan", startedAt: Number.NaN });
+  const ing = nanMerger.ingest({ speaker: "Bob", text: "Hello", timestampMs: Number.NaN });
+  assert.ok(ing.utterance && Number.isFinite(ing.utterance.relativeSec) && Number.isFinite(ing.utterance.timestampMs));
+  const man = nanMerger.appendManual("Bob", "Manual note", "none", Number.NaN);
+  assert.ok(man && Number.isFinite(man.relativeSec) && Number.isFinite(man.timestampMs));
+
+  // Surrogate-pair safe slicing never leaves an unpaired trailing high surrogate
+  const emojiSpeaker = `${"A".repeat(79)}🚀extra`;
+  const normalizedSpk = normalizeSpeakerName(emojiSpeaker);
+  assert.equal(normalizedSpk.length, 79);
+  assert.equal(/[\uD800-\uDBFF]$/.test(normalizedSpk), false);
+  assert.equal(safeSlice("abc🚀", 4), "abc");
+
+  // Two distinct emojis sharing UTF-16 high surrogate (\uD83D) must have 0 overlap
+  assert.equal(computeTextOverlap("😀", "🚀"), 0);
+});
+
+test("Audit Regression: Transcript parser handles mid-line arrow text, and SRT/VTT/Markdown/HTML/DOCX/ZIP handle hostile edge cases", async () => {
+  // Plain text mentioning "10:00 --> 11:00" mid-line must NOT be misclassified as SRT/VTT
+  const plainWithArrow = "Alice: Meeting runs 10:00 --> 11:00 today.\nBob: Confirmed for the demo.";
+  const parsedPlain = parseTranscriptText(plainWithArrow, { startedAt: Number.NaN });
+  assert.equal(parsedPlain.utterances.length, 2);
+  assert.equal(parsedPlain.utterances[0]!.speaker, "Alice");
+  assert.equal(parsedPlain.utterances[1]!.speaker, "Bob");
+  assert.equal(Number.isFinite(parsedPlain.meeting.startedAt), true);
+
+  // SRT & WebVTT: identical/negative/NaN relativeSec produce monotonic non-overlapping positive cues,
+  // and --> / <tag> / & in cue text or title never corrupt WebVTT or SRT syntax
+  const now = 1_750_000_000_000;
+  const hostileUtterances: UtteranceRecord[] = [
+    {
+      id: "u1",
+      meetingId: "m1",
+      speaker: "Alice --> PM",
+      text: "Check <v0.1.0> & flow A --> B\n\nSecond paragraph",
+      timestampMs: now,
+      relativeSec: Number.NaN,
+      tag: "none",
+      pinned: false,
+    },
+    {
+      id: "u2",
+      meetingId: "m1",
+      speaker: "All",
+      text: "Same-second simultaneous turn",
+      timestampMs: now + 100,
+      relativeSec: 10,
+      tag: "none",
+      pinned: false,
+    },
+    {
+      id: "u3",
+      meetingId: "m1",
+      speaker: "Bob",
+      text: "Second simultaneous turn at 10s",
+      timestampMs: now + 200,
+      relativeSec: 10,
+      tag: "none",
+      pinned: false,
+    },
+    {
+      id: "u4",
+      meetingId: "m1",
+      speaker: "Carol",
+      text: "Backwards timestamp cue",
+      timestampMs: now + 300,
+      relativeSec: 5,
+      tag: "none",
+      pinned: false,
+    },
+  ];
+
+  const srt = exportSrt(hostileUtterances);
+  assert.equal(srt.includes("NaN"), false);
+  // Only the 4 timing lines should contain "-->"
+  const srtArrowLines = srt.split("\n").filter((l) => l.includes("-->"));
+  assert.equal(srtArrowLines.length, 4);
+  // Verify strictly non-overlapping monotonic cue ranges
+  const parseTsMs = (s: string): number => {
+    const m = /^(\d+):(\d{2}):(\d{2})[.,](\d{3})$/.exec(s.trim())!;
+    return (Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])) * 1000 + Number(m[4]);
+  };
+  let prevEnd = -1;
+  for (const line of srtArrowLines) {
+    const [st, en] = line.split("-->");
+    const stMs = parseTsMs(st!);
+    const enMs = parseTsMs(en!);
+    assert.ok(enMs > stMs, `Cue must have positive duration: ${line}`);
+    assert.ok(stMs >= prevEnd, `Cue must not overlap prior cue (${stMs} < ${prevEnd}): ${line}`);
+    prevEnd = enMs;
+  }
+
+  const vtt = exportVtt(hostileUtterances, "Phase 1 --> Phase 2");
+  const vttLines = vtt.split("\n");
+  assert.equal(vttLines[0]!.includes("-->"), false, "WEBVTT header must not contain -->");
+  const vttArrowLines = vttLines.filter((l) => l.includes("-->"));
+  assert.equal(vttArrowLines.length, 4, "Cue payloads must not contain bare -->");
+  assert.match(vtt, /&lt;v0\.1\.0&gt; &amp; flow A --&gt; B/);
+  // Round-trip VTT through parseTranscriptText preserves <v0.1.0> & A --> B losslessly!
+  const roundTripped = parseTranscriptText(vtt);
+  assert.equal(roundTripped.utterances.length, 4);
+  assert.equal(roundTripped.utterances[0]!.text, "Check <v0.1.0> & flow A --> B Second paragraph");
+
+  // Markdown YAML frontmatter replaces newlines & Unicode U+2028/U+2029 with spaces (no concatenation/injection)
+  const md = exportMarkdown({
+    meeting: {
+      id: "m1",
+      title: "Line1\nLine2\u2028---\u2029evil: true",
+      platform: "manual",
+      url: "",
+      startedAt: now,
+      endedAt: now + 60_000,
+      language: "en",
+      participants: ["Alice"],
+      utteranceCount: hostileUtterances.length,
+      wordCount: 20,
+      tags: [],
+      status: "ended",
+    },
+    utterances: hostileUtterances,
+  });
+  assert.match(md, /^---\ntitle: "Line1 Line2 --- evil: true"\n/);
+  assert.equal(/[\u2028\u2029\u0085]/.test(md), false);
+
+  // HTML exporter uses empty-string sentinel for "All Speakers" so speaker literally named "All" does not collide
+  const html = exportInteractiveHtml({
+    meeting: {
+      id: "m1",
+      title: "Speaker All Test",
+      platform: "manual",
+      url: "",
+      startedAt: now,
+      endedAt: now + 60_000,
+      language: "en",
+      participants: ["All", "Bob"],
+      utteranceCount: hostileUtterances.length,
+      wordCount: 20,
+      tags: [],
+      status: "ended",
+    },
+    utterances: hostileUtterances,
+  });
+  assert.match(html, /<option value="">All Speakers<\/option>/);
+  assert.match(html, /<option value="all">All<\/option>/);
+
+  // DOCX exporter preserves explicit newlines in utterance text via <w:br/>
+  const docxBytes = await buildMeetingDocx({
+    meeting: {
+      id: "m1",
+      title: "Multi-line Utterance",
+      platform: "manual",
+      url: "",
+      startedAt: now,
+      endedAt: now + 60_000,
+      language: "en",
+      participants: ["Alice"],
+      utteranceCount: 1,
+      wordCount: 4,
+      tags: [],
+      status: "ended",
+    },
+    utterances: [hostileUtterances[0]!],
+  });
+  const docXml = decodeUtf8((await readZipEntries(docxBytes)).get("word/document.xml")!);
+  assert.match(docXml, /<w:br\/>/);
+
+  // zip-writer handles Invalid Date mtime cleanly without producing 0/0 DOS date
+  const zipBytes = await buildZip([{ path: "hello.txt", data: "hello", mtime: new Date(Number.NaN) }]);
+  const zipView = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+  assert.notEqual(zipView.getUint16(12, true), 0);
+  const unzipped = await readZipEntries(zipBytes);
+  assert.equal(decodeUtf8(unzipped.get("hello.txt")!), "hello");
+});
+
+test("Audit Regression: BYOK summarizer Gemini models/ prefix, timeout vs AbortError during res.text(), query key redaction & surrogate-safe truncation", async () => {
+  const demo = createSampleMeetingBundle("en");
+  const seenUrls: string[] = [];
+  const geminiFetch = (async (input: string | URL | Request) => {
+    seenUrls.push(String(input));
+    return new Response(
+      JSON.stringify({ candidates: [{ content: { parts: [{ text: "Gemini OK" }] } }] }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+
+  const out = await generateByokSummary(
+    demo.meeting,
+    demo.utterances,
+    {
+      provider: "gemini",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      apiKey: "test-gemini-key-12345",
+      model: "models/gemini-2.5-flash",
+      templateId: "executive",
+    },
+    "en",
+    geminiFetch,
+  );
+  assert.equal(out, "Gemini OK");
+  assert.equal(
+    seenUrls[0],
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+  );
+
+  // Query-string secret redaction
+  const redactedUrl = redactSecrets("Failed https://proxy.example.com/v1?key=secretXYZ999&token=tok_abc123");
+  assert.equal(redactedUrl.includes("secretXYZ999"), false);
+  assert.equal(redactedUrl.includes("tok_abc123"), false);
+
+  // User abort during res.text() MUST reject with AbortError (never swallowed as "empty summary")
+  const controller = new AbortController();
+  const abortBodyFetch = (async () =>
+    ({
+      ok: true,
+      status: 200,
+      text: async () => {
+        controller.abort();
+        throw new Error("Body stream aborted");
+      },
+    }) as unknown as Response) as typeof fetch;
+  await assert.rejects(
+    () =>
+      generateByokSummary(
+        demo.meeting,
+        demo.utterances,
+        {
+          provider: "openai",
+          baseUrl: "https://api.openai.com/v1",
+          apiKey: "sk-test-abort-9999",
+          model: "gpt-4o-mini",
+          templateId: "executive",
+        },
+        "en",
+        abortBodyFetch,
+        { signal: controller.signal },
+      ),
+    (err: Error) => err.name === "AbortError",
+  );
+
+  // Timeout MUST reject with clear timeout error (NOT AbortError)
+  const slowTimeoutFetch = (async (_url: string | URL | Request, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        const e = new Error("aborted");
+        e.name = "AbortError";
+        reject(e);
+      });
+    })) as typeof fetch;
+  await assert.rejects(
+    () =>
+      testByokConnection(
+        {
+          provider: "ollama",
+          baseUrl: "http://127.0.0.1:11434",
+          apiKey: "",
+          model: "llama3.2",
+          templateId: "executive",
+        },
+        slowTimeoutFetch,
+        { timeoutMs: 25 },
+      ),
+    (err: Error) => /timed out/i.test(err.message) && err.name !== "AbortError",
+  );
+
+  // 48,000-char prompt truncation never splits a surrogate pair
+  const bigUtterances: UtteranceRecord[] = [
+    {
+      id: "u_big",
+      meetingId: demo.meeting.id,
+      speaker: "Alice",
+      text: "🚀".repeat(25_000),
+      timestampMs: demo.meeting.startedAt,
+      relativeSec: 0,
+      tag: "none",
+      pinned: false,
+    },
+  ];
+  const prompt = buildByokPrompt(demo.meeting, bigUtterances, "executive", "en");
+  const beforeMarker = prompt.user.split("\n...[truncated for context limit]")[0]!;
+  assert.equal(/[\uD800-\uDBFF]$/.test(beforeMarker), false);
+});
+
+test("Audit Regression: Storage quota codes (22/1014), BOM/Infinity backups, strict-spec IDB deleteMeetingCascade & Zoom/Meet adapter edge cases", async () => {
+  // Numeric DOMException quota codes (Chromium 22, Firefox 1014)
+  assert.equal(isQuotaExceededError({ code: 22 }), true);
+  assert.equal(isQuotaExceededError({ code: 1014 }), true);
+
+  // UTF-8 BOM backup JSON & Infinity timestamp/relativeSec sanitization
+  const demo = createSampleMeetingBundle("en");
+  demo.meeting.startedAt = Number.POSITIVE_INFINITY;
+  demo.meeting.endedAt = Number.POSITIVE_INFINITY;
+  demo.utterances[0]!.relativeSec = Number.POSITIVE_INFINITY;
+  const serialized = serializeMeetingBackup([demo]);
+  const parsedBom = parseMeetingBackupJson(`\uFEFF${serialized}`);
+  assert.equal(parsedBom.length, 1);
+  assert.equal(Number.isFinite(parsedBom[0]!.meeting.startedAt), true);
+  assert.equal(parsedBom[0]!.utterances[0]!.relativeSec, 0);
+
+  // Strict W3C IDB transaction mock:
+  // 1) open() throws synchronously on attempt 1 -> cachedDbPromise must NOT stay poisoned!
+  // 2) deleteMeetingCascade executes all deletes synchronously inside onsuccess before auto-commit!
+  const g = globalThis as Record<string, unknown>;
+  const prevIdb = g.indexedDB;
+  const prevKeyRange = g.IDBKeyRange;
+  let openAttempts = 0;
+  const deletedOps: string[] = [];
+  const cleanupRef: { closeDb: () => void } = { closeDb: () => {} };
+
+  g.IDBKeyRange = { only: (v: unknown) => ({ only: v }) };
+  g.indexedDB = {
+    open() {
+      openAttempts++;
+      if (openAttempts === 1) {
+        throw new Error("Transient SecurityError");
+      }
+      const req: Record<string, unknown> = {};
+      queueMicrotask(() => {
+        const fakeDb = {
+          onversionchange: null as (() => void) | null,
+          onclose: null as (() => void) | null,
+          close() {},
+          transaction() {
+            let active = true;
+            let pending = 0;
+            const tx: Record<string, unknown> = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              error: null,
+              objectStore(storeName: string) {
+                const ensureActive = () => {
+                  if (!active) {
+                    throw new Error("TransactionInactiveError");
+                  }
+                };
+                return {
+                  delete(key: unknown) {
+                    ensureActive();
+                    deletedOps.push(`${storeName}:${String(key)}`);
+                    pending++;
+                    queueMicrotask(() => {
+                      pending--;
+                      if (pending === 0) {
+                        active = false;
+                        (tx.oncomplete as (() => void) | null)?.();
+                      }
+                    });
+                    return {};
+                  },
+                  index() {
+                    return {
+                      getAllKeys() {
+                        ensureActive();
+                        const r: Record<string, unknown> = {
+                          result: storeName === "utterances" ? ["u1", "u2"] : ["s1"],
+                          onsuccess: null,
+                        };
+                        pending++;
+                        queueMicrotask(() => {
+                          active = true;
+                          (r.onsuccess as (() => void) | null)?.();
+                          pending--;
+                          // Strict W3C rule: transaction goes inactive immediately once onsuccess returns!
+                          active = false;
+                          if (pending === 0) {
+                            (tx.oncomplete as (() => void) | null)?.();
+                          }
+                        });
+                        return r;
+                      },
+                    };
+                  },
+                };
+              },
+            };
+            // Mark transaction inactive after the synchronous dispatch turn
+            queueMicrotask(() => {
+              if (pending === 0) active = false;
+            });
+            return tx;
+          },
+        };
+        cleanupRef.closeDb = () => fakeDb.onclose?.();
+        req.result = fakeDb;
+        (req.onsuccess as (() => void) | null)?.();
+      });
+      return req;
+    },
+  };
+
+  try {
+    await assert.rejects(() => openMeetingDb(), /Transient SecurityError/);
+    await deleteMeetingCascade("mtg_42");
+    assert.deepEqual(deletedOps, ["meetings:mtg_42", "utterances:u1", "utterances:u2", "summaries:s1"]);
+  } finally {
+    cleanupRef.closeDb();
+    if (prevIdb === undefined) delete g.indexedDB;
+    else g.indexedDB = prevIdb;
+    if (prevKeyRange === undefined) delete g.IDBKeyRange;
+    else g.IDBKeyRange = prevKeyRange;
+  }
+
+  // Zoom adapter: nested <span> inside speakerEl must NOT shadow the actual caption <span>!
+  const innerSpeakerSpan: QueryableNode = {
+    textContent: "Alice Chen",
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const speakerDiv: QueryableNode = {
+    textContent: "Alice Chen",
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    contains: (other: unknown) => other === innerSpeakerSpan,
+  };
+  const captionSpan: QueryableNode = {
+    textContent: "Let's finalize the budget on Thursday.",
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const zoomItem: QueryableNode = {
+    textContent: "Alice Chen Let's finalize the budget on Thursday.",
+    getAttribute: (n) => (n === "id" ? "z_nested" : null),
+    querySelector: (sel) => (sel === '[class*="speaker" i]' ? speakerDiv : null),
+    querySelectorAll: (sel) => (sel === "span" ? [innerSpeakerSpan, captionSpan] : []),
+  };
+  const zoomDoc: DocumentLike = {
+    textContent: "",
+    querySelector: (sel) =>
+      sel === ".live-transcription-subtitle__box"
+        ? {
+            textContent: "",
+            querySelector: () => null,
+            querySelectorAll: (s) => (s === ".live-transcription-subtitle__item" ? [zoomItem] : []),
+          }
+        : null,
+    querySelectorAll: () => [],
+  };
+  const zoomRes = extractCaptionsFromDocument("zoom-web", zoomDoc);
+  assert.equal(zoomRes.captions.length, 1);
+  assert.equal(zoomRes.captions[0]!.speaker, "Alice Chen");
+  assert.equal(zoomRes.captions[0]!.text, "Let's finalize the budget on Thursday.");
+
+  // Google Meet adapter: deduplicates nested [data-sender-name] blocks & strips leading colon in fallback
+  const innerSender: QueryableNode = {
+    textContent: "Alice:",
+    getAttribute: (n) => (n === "data-sender-name" ? "Alice" : null),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const outerBlock: QueryableNode = {
+    textContent: "Alice: Ship the build today.",
+    getAttribute: (n) => (n === "data-sender-name" ? "Alice" : null),
+    querySelector: (sel) => (sel === "[data-sender-name]" ? innerSender : null),
+    querySelectorAll: () => [],
+    contains: (other: unknown) => other === innerSender,
+  };
+  const meetDoc: DocumentLike = {
+    textContent: "",
+    querySelector: (sel) =>
+      sel === '[role="region"][aria-label*="Caption" i]'
+        ? {
+            textContent: "",
+            querySelector: () => null,
+            querySelectorAll: (s) => (s === "[data-sender-name]" ? [outerBlock, innerSender] : []),
+          }
+        : null,
+    querySelectorAll: () => [],
+  };
+  const meetRes = extractCaptionsFromDocument("google-meet", meetDoc);
+  assert.equal(meetRes.captions.length, 1);
+  assert.equal(meetRes.captions[0]!.speaker, "Alice");
+  assert.equal(meetRes.captions[0]!.text, "Ship the build today.");
+
+  // openSidebarSync catches synchronous throws gracefully & subscriptions return unsubscribe cleanups
+  const prevBrowser = g.browser;
+  g.browser = {
+    sidebarAction: {
+      open() {
+        throw new Error("Gesture expired");
+      },
+    },
+  };
+  try {
+    assert.deepEqual(openSidebarSync(), { invoked: false });
+  } finally {
+    if (prevBrowser === undefined) delete g.browser;
+    else g.browser = prevBrowser;
+  }
+  const unsubLang = subscribeLanguagePreference(() => {});
+  const unsubTheme = subscribeThemePreference(() => {});
+  assert.equal(typeof unsubLang, "function");
+  assert.equal(typeof unsubTheme, "function");
+  unsubLang();
+  unsubTheme();
+});
+
+test("Audit Regression: MV3 background storage.session isolation, multi-tab lock, safeSendResponse & UI race guards", () => {
+  const bgSrc = fs.readFileSync(path.join(root, "src/background/background.ts"), "utf8");
+  assert.match(bgSrc, /const safeSendResponse =/);
+  assert.match(bgSrc, /savedToSession = true/);
+  assert.match(bgSrc, /Another tab owns the active session/);
+
+  const obsSrc = fs.readFileSync(path.join(root, "src/content/caption-observer.ts"), "utf8");
+  assert.match(obsSrc, /extension context invalidated/i);
+  assert.match(obsSrc, /reqRouteSeq === routeSeq/);
+  assert.match(obsSrc, /function teardown\(\): void/);
+
+  const hubSrc = fs.readFileSync(path.join(root, "src/ui/hub.ts"), "utf8");
+  assert.match(hubSrc, /let isCreatingNew = false;/);
+  assert.match(hubSrc, /let isLoadingDemo = false;/);
+  assert.match(hubSrc, /let isSubmittingNote = false;/);
+  assert.match(hubSrc, /let isExportingDocx = false;/);
+  assert.match(hubSrc, /const stillExists = await getMeeting\(bundle\.meeting\.id\)/);
+
+  const sbSrc = fs.readFileSync(path.join(root, "src/ui/sidebar.ts"), "utf8");
+  assert.match(sbSrc, /let refreshSeq = 0;/);
+  assert.match(sbSrc, /let isSubmittingNote = false;/);
+
+  const popSrc = fs.readFileSync(path.join(root, "src/ui/popup.ts"), "utf8");
+  assert.match(popSrc, /let refreshSeq = 0;/);
+  assert.match(popSrc, /let isLoadingDemo = false;/);
 });

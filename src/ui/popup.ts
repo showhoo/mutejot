@@ -59,6 +59,9 @@ let activeState: ActiveSessionState = {
 };
 let recentMeetings: MeetingRecord[] = [];
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let refreshSeq = 0;
+let isTogglingCapture = false;
+let isLoadingDemo = false;
 
 const brandTitle = document.getElementById("brand-title")!;
 const brandSub = document.getElementById("brand-sub")!;
@@ -200,10 +203,12 @@ function render(): void {
 }
 
 async function refreshData(): Promise<void> {
+  const seq = ++refreshSeq;
   const [stateRes, meetings] = await Promise.all([
     sendRuntimeMessage({ type: "MUTEJOT_GET_ACTIVE_STATE" }),
     listMeetings().catch(() => [] as MeetingRecord[]),
   ]);
+  if (seq !== refreshSeq) return;
   if (stateRes.state) activeState = stateRes.state;
   recentMeetings = meetings;
   render();
@@ -224,10 +229,17 @@ btnLang.addEventListener("click", () => {
 });
 
 btnToggle.addEventListener("click", async () => {
-  const action = activeState.status === "paused" ? "resume" : "pause";
-  const res = await sendRuntimeMessage({ type: "MUTEJOT_TOGGLE_CAPTURE", action });
-  if (res.state) activeState = res.state;
-  render();
+  if (isTogglingCapture) return;
+  isTogglingCapture = true;
+  btnToggle.disabled = true;
+  try {
+    const action = activeState.status === "paused" ? "resume" : "pause";
+    const res = await sendRuntimeMessage({ type: "MUTEJOT_TOGGLE_CAPTURE", action });
+    if (res.state) activeState = res.state;
+  } finally {
+    isTogglingCapture = false;
+    render();
+  }
 });
 
 btnHighlight.addEventListener("click", async () => {
@@ -268,10 +280,13 @@ btnOpenHub.addEventListener("click", () => {
 });
 
 btnQuickDemo.addEventListener("click", async () => {
+  if (isLoadingDemo) return;
   if (recentMeetings.length > 0) {
     void openHubTab(recentMeetings[0]?.id ?? null);
     return;
   }
+  isLoadingDemo = true;
+  btnQuickDemo.disabled = true;
   const demo = createSampleMeetingBundle(currentLang);
   const summaryMd = generateOfflineSummary(demo.meeting, demo.utterances, "executive", currentLang);
   demo.summaries.push({
@@ -294,6 +309,9 @@ btnQuickDemo.addEventListener("click", async () => {
     void openHubTab(demo.meeting.id);
   } catch (err) {
     showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+  } finally {
+    isLoadingDemo = false;
+    btnQuickDemo.disabled = false;
   }
 });
 
@@ -317,9 +335,11 @@ subscribeLanguagePreference((lang) => {
 
 // Pre-cache current windowId immediately (before awaiting storage) for Chromium synchronous sidePanel.open
 try {
-  void Promise.resolve(ext?.windows?.getCurrent?.()).then((win: { id?: number } | undefined) => {
-    if (typeof win?.id === "number") cachedWindowId = win.id;
-  });
+  void Promise.resolve(ext?.windows?.getCurrent?.())
+    .then((win: { id?: number } | undefined) => {
+      if (typeof win?.id === "number") cachedWindowId = win.id;
+    })
+    .catch(() => undefined);
 } catch {
   // ignore
 }

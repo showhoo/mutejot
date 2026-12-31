@@ -67,12 +67,24 @@ function serializeTask<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 async function loadActiveState(): Promise<ActiveSessionState> {
-  // Prefer MV3 storage.session (survives SW/Event Page sleep, auto-clears on browser restart),
-  // falling back to storage.local for older environments.
-  for (const area of [ext?.storage?.session, ext?.storage?.local]) {
-    if (!area?.get) continue;
+  // Prefer MV3 storage.session exclusively when supported (survives SW/Event Page sleep,
+  // auto-clears cleanly on browser restart without resurrecting stale tabIds from storage.local).
+  const sessionArea = ext?.storage?.session;
+  if (sessionArea?.get) {
     try {
-      const res = await area.get(SESSION_STATE_KEY);
+      const res = await sessionArea.get(SESSION_STATE_KEY);
+      const saved = res?.[SESSION_STATE_KEY];
+      return saved && typeof saved === "object"
+        ? { ...createIdleState(), ...saved }
+        : createIdleState();
+    } catch {
+      // Fall back to storage.local only if storage.session is unavailable/rejected
+    }
+  }
+  const localArea = ext?.storage?.local;
+  if (localArea?.get) {
+    try {
+      const res = await localArea.get(SESSION_STATE_KEY);
       const saved = res?.[SESSION_STATE_KEY];
       if (saved && typeof saved === "object") {
         return { ...createIdleState(), ...saved };
@@ -85,10 +97,19 @@ async function loadActiveState(): Promise<ActiveSessionState> {
 }
 
 async function saveActiveState(state: ActiveSessionState): Promise<void> {
-  for (const area of [ext?.storage?.session, ext?.storage?.local]) {
-    if (!area?.set) continue;
+  let savedToSession = false;
+  const sessionArea = ext?.storage?.session;
+  if (sessionArea?.set) {
     try {
-      await area.set({ [SESSION_STATE_KEY]: state });
+      await sessionArea.set({ [SESSION_STATE_KEY]: state });
+      savedToSession = true;
+    } catch {
+      // fall through to storage.local
+    }
+  }
+  if (!savedToSession && ext?.storage?.local?.set) {
+    try {
+      await ext.storage.local.set({ [SESSION_STATE_KEY]: state });
     } catch {
       // ignore
     }
@@ -185,17 +206,21 @@ async function syncHudTab(tabId: number | null, state: ActiveSessionState, flash
 async function ensureMergerForMeeting(
   meetingId: string,
   startedAt: number,
+  cacheAsActive = true,
 ): Promise<CaptionMerger> {
   if (activeMerger && activeMerger.meetingId === meetingId) {
     return activeMerger;
   }
   const existingUtterances = await listUtterancesByMeeting(meetingId);
-  activeMerger = new CaptionMerger({
+  const merger = new CaptionMerger({
     meetingId,
     startedAt,
     initialUtterances: existingUtterances,
   });
-  return activeMerger;
+  if (cacheAsActive) {
+    activeMerger = merger;
+  }
+  return merger;
 }
 
 async function ensureLiveMeeting(
@@ -288,7 +313,8 @@ async function handleSessionHello(
     return { ok: true, state };
   }
 
-  // Do NOT let an idle secondary meeting tab clobber an active recording in another live tab!
+  // Do NOT let an idle secondary meeting tab clobber an active recording in another live tab,
+  // and do NOT leak the other tab's session state into the secondary tab's HUD!
   if (
     state.status !== "idle" &&
     state.meetingId &&
@@ -296,7 +322,7 @@ async function handleSessionHello(
     senderTabId !== null &&
     state.tabId !== senderTabId
   ) {
-    return { ok: true, state };
+    return { ok: true };
   }
 
   // If same tab navigated to a new meeting room (SPA transition), finalize old meeting first
@@ -327,9 +353,31 @@ async function handleCaptionEvent(
   msg: Extract<RuntimeMessage, { type: "MUTEJOT_CAPTION_EVENT" }>,
   senderTabId: number | null,
 ): Promise<RuntimeResponse> {
-  const current = await loadActiveState();
+  let current = await loadActiveState();
+
+  // Protect an active recording in another live tab from cross-tab ping-pong fragmentation & HUD bleed!
+  if (
+    current.status !== "idle" &&
+    current.meetingId &&
+    current.tabId !== null &&
+    senderTabId !== null &&
+    current.tabId !== senderTabId
+  ) {
+    current = await verifyActiveTabAlive(current);
+    if (
+      current.status !== "idle" &&
+      current.meetingId &&
+      current.tabId !== null &&
+      current.tabId !== senderTabId
+    ) {
+      return { ok: true };
+    }
+  }
+
   if (current.status === "paused") {
-    return { ok: true, state: current };
+    const isOwnerTab =
+      senderTabId === null || current.tabId === null || current.tabId === senderTabId;
+    return isOwnerTab ? { ok: true, state: current } : { ok: true };
   }
 
   try {
@@ -387,8 +435,19 @@ async function handleCaptionEvent(
 
 async function handleToggleCapture(
   action: "toggle" | "pause" | "resume" | "stop",
+  senderTabId: number | null = null,
 ): Promise<RuntimeResponse> {
   const state = await loadActiveState();
+
+  // Content script in a non-owning secondary tab must not pause/stop another tab's active recording
+  if (
+    senderTabId !== null &&
+    state.tabId !== null &&
+    state.tabId !== senderTabId &&
+    state.status !== "idle"
+  ) {
+    return { ok: false, error: "Another tab owns the active session" };
+  }
 
   if (action === "stop") {
     if (state.meetingId) {
@@ -434,8 +493,19 @@ async function handleToggleCapture(
   return { ok: true, state: nextState };
 }
 
-async function handleQuickTag(tag: Exclude<UtteranceTag, "none">): Promise<RuntimeResponse> {
+async function handleQuickTag(
+  tag: Exclude<UtteranceTag, "none">,
+  senderTabId: number | null = null,
+): Promise<RuntimeResponse> {
   const state = await loadActiveState();
+  if (
+    senderTabId !== null &&
+    state.tabId !== null &&
+    state.tabId !== senderTabId &&
+    state.status !== "idle"
+  ) {
+    return { ok: false, error: "Another tab owns the active session" };
+  }
   if (!state.meetingId) {
     return { ok: false, error: "No active meeting to tag", state };
   }
@@ -443,7 +513,8 @@ async function handleQuickTag(tag: Exclude<UtteranceTag, "none">): Promise<Runti
   if (!meeting) {
     return { ok: false, error: "Active meeting not found", state };
   }
-  const merger = await ensureMergerForMeeting(meeting.id, meeting.startedAt);
+  const isLiveMeeting = state.meetingId === meeting.id;
+  const merger = await ensureMergerForMeeting(meeting.id, meeting.startedAt, isLiveMeeting);
   const tagged = merger.tagLatest(tag);
   if (!tagged) {
     return { ok: false, error: "No caption lines captured yet", state };
@@ -482,7 +553,8 @@ async function handleAddManualUtterance(
     await putMeeting(meeting);
   }
 
-  const merger = await ensureMergerForMeeting(meeting.id, meeting.startedAt);
+  const isLiveMeeting = state.meetingId === meeting.id;
+  const merger = await ensureMergerForMeeting(meeting.id, meeting.startedAt, isLiveMeeting);
   const added = merger.appendManual(msg.speaker || "You", msg.text, msg.tag || "none", Date.now());
   if (!added) {
     return { ok: false, error: "Empty note text" };
@@ -521,22 +593,29 @@ async function openHubPage(meetingId?: string): Promise<void> {
 ext?.runtime?.onMessage?.addListener?.(
   (message: RuntimeMessage, sender: { tab?: { id?: number } }, sendResponse: (res: RuntimeResponse) => void) => {
     const senderTabId = typeof sender?.tab?.id === "number" ? sender.tab.id : null;
+    const safeSendResponse = (res: RuntimeResponse): void => {
+      try {
+        sendResponse(res);
+      } catch {
+        // Message channel closed before async handler finished (e.g. tab navigated/closed)
+      }
+    };
 
     void (async () => {
       try {
         if (!message || typeof message.type !== "string") {
-          sendResponse({ ok: false, error: "Invalid message" });
+          safeSendResponse({ ok: false, error: "Invalid message" });
           return;
         }
         switch (message.type) {
           case "MUTEJOT_SESSION_HELLO": {
             const res = await serializeTask(() => handleSessionHello(message, senderTabId));
-            sendResponse(res);
+            safeSendResponse(res);
             return;
           }
           case "MUTEJOT_CAPTION_EVENT": {
             const res = await serializeTask(() => handleCaptionEvent(message, senderTabId));
-            sendResponse(res);
+            safeSendResponse(res);
             return;
           }
           case "MUTEJOT_CAPTION_STATUS": {
@@ -548,9 +627,9 @@ ext?.runtime?.onMessage?.addListener?.(
                 broadcastUpdate("state", next.meetingId ?? undefined);
                 return { ok: true, state: next };
               }
-              return { ok: true, state: st };
+              return { ok: true };
             });
-            sendResponse(res);
+            safeSendResponse(res);
             return;
           }
           case "MUTEJOT_GET_ACTIVE_STATE": {
@@ -558,7 +637,7 @@ ext?.runtime?.onMessage?.addListener?.(
               const raw = await loadActiveState();
               return verifyActiveTabAlive(raw);
             });
-            sendResponse({ ok: true, state });
+            safeSendResponse({ ok: true, state });
             return;
           }
           case "MUTEJOT_MEETING_DELETED": {
@@ -577,7 +656,7 @@ ext?.runtime?.onMessage?.addListener?.(
               broadcastUpdate("delete", message.meetingId);
               return { ok: true, state };
             });
-            sendResponse(res);
+            safeSendResponse(res);
             return;
           }
           case "MUTEJOT_NOTIFY_UPDATE": {
@@ -620,40 +699,40 @@ ext?.runtime?.onMessage?.addListener?.(
               broadcastUpdate(message.reason, message.meetingId);
               return { ok: true };
             });
-            sendResponse(res);
+            safeSendResponse(res);
             return;
           }
           case "MUTEJOT_TOGGLE_CAPTURE": {
-            const res = await serializeTask(() => handleToggleCapture(message.action));
-            sendResponse(res);
+            const res = await serializeTask(() => handleToggleCapture(message.action, senderTabId));
+            safeSendResponse(res);
             return;
           }
           case "MUTEJOT_QUICK_TAG": {
-            const res = await serializeTask(() => handleQuickTag(message.tag));
-            sendResponse(res);
+            const res = await serializeTask(() => handleQuickTag(message.tag, senderTabId));
+            safeSendResponse(res);
             return;
           }
           case "MUTEJOT_ADD_MANUAL_UTTERANCE": {
             const res = await serializeTask(() => handleAddManualUtterance(message));
-            sendResponse(res);
+            safeSendResponse(res);
             return;
           }
           case "MUTEJOT_OPEN_HUB": {
             const st = await loadActiveState();
             await openHubPage(message.meetingId || st.meetingId || undefined);
-            sendResponse({ ok: true });
+            safeSendResponse({ ok: true });
             return;
           }
           case "MUTEJOT_OPEN_SIDEBAR": {
             await openHubPage();
-            sendResponse({ ok: true });
+            safeSendResponse({ ok: true });
             return;
           }
           default:
-            sendResponse({ ok: true });
+            safeSendResponse({ ok: true });
         }
       } catch (err) {
-        sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
+        safeSendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
       }
     })();
 
@@ -717,7 +796,11 @@ ext?.tabs?.onUpdated?.addListener?.(
 // Clear stale live badge on install/startup if no active tab exists
 ext?.runtime?.onStartup?.addListener?.(() => {
   void serializeTask(async () => {
-    const idle = createIdleState();
-    await saveActiveState(idle);
+    const state = await loadActiveState();
+    if (state.status === "idle") {
+      await updateActionBadge(state);
+    } else {
+      await verifyActiveTabAlive(state);
+    }
   });
 });

@@ -11,6 +11,7 @@
  *    Zero proxy servers; API keys stay strictly on-device in `storage.local` and are never logged.
  */
 import { computeSpeakerStats, countWords } from "../core/caption-merger.js";
+import { safeSlice } from "../shared/dom-safe.js";
 import { getPlatformLabel, getTemplateLabel } from "../shared/i18n.js";
 import { extractOriginPattern } from "../shared/platform.js";
 import {
@@ -286,6 +287,7 @@ export function generateOfflineSummary(
   lang: UiLanguage = meeting.language,
 ): string {
   const isZh = lang === "zh-CN";
+  const safeTitle = String(meeting.title || "Meeting Notes").replace(/[\r\n]+/g, " ").trim() || "Meeting Notes";
   const analysis = analyzeMeetingOffline(utterances);
   const dateStr = formatIsoDate(meeting.startedAt);
   const maxRelSec = utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
@@ -294,18 +296,18 @@ export function generateOfflineSummary(
 
   if (utterances.length === 0) {
     return isZh
-      ? `# ${meeting.title}\n\n> 暂无字幕内容。请在会议中开启 CC 字幕，或手动添加笔记后再生成纪要。`
-      : `# ${meeting.title}\n\n> No transcript lines yet. Turn on CC captions during your call or add manual notes to generate a summary.`;
+      ? `# ${safeTitle}\n\n> 暂无字幕内容。请在会议中开启 CC 字幕，或手动添加笔记后再生成纪要。`
+      : `# ${safeTitle}\n\n> No transcript lines yet. Turn on CC captions during your call or add manual notes to generate a summary.`;
   }
 
   // Follow-up email template
   if (templateId === "followup-email") {
     const lines: string[] = [];
     if (isZh) {
-      lines.push(`# 邮件主题：${meeting.title} — 会后总结与下一步 (${dateStr})`, "");
+      lines.push(`# 邮件主题：${safeTitle} — 会后总结与下一步 (${dateStr})`, "");
       lines.push("各位好：", "");
       lines.push(
-        `感谢今天参与「${meeting.title}」（${platformLabel}，时长约 ${durationLabel}，共 ${analysis.speakerStats.length} 位参会者）。以下是本次沟通的核心结论与待办安排：`,
+        `感谢今天参与「${safeTitle}」（${platformLabel}，时长约 ${durationLabel}，共 ${analysis.speakerStats.length} 位参会者）。以下是本次沟通的核心结论与待办安排：`,
         "",
       );
       if (analysis.decisions.length > 0) {
@@ -334,10 +336,10 @@ export function generateOfflineSummary(
       }
       lines.push("如有任何需要补充或调整的地方，欢迎随时回复。", "", "祝好！");
     } else {
-      lines.push(`# Subject: ${meeting.title} — Recap & Next Steps (${dateStr})`, "");
+      lines.push(`# Subject: ${safeTitle} — Recap & Next Steps (${dateStr})`, "");
       lines.push("Hi everyone,", "");
       lines.push(
-        `Thanks for joining **${meeting.title}** (${platformLabel}, ~${durationLabel}, ${analysis.speakerStats.length} speakers). Here is a quick recap of what we decided and our next steps:`,
+        `Thanks for joining **${safeTitle}** (${platformLabel}, ~${durationLabel}, ${analysis.speakerStats.length} speakers). Here is a quick recap of what we decided and our next steps:`,
         "",
       );
       if (analysis.decisions.length > 0) {
@@ -380,7 +382,7 @@ export function generateOfflineSummary(
   const lines: string[] = [];
   const tplName = getTemplateLabel(templateId, lang);
 
-  lines.push(`# ${meeting.title} — ${tplName}`, "");
+  lines.push(`# ${safeTitle} — ${tplName}`, "");
   lines.push(
     isZh
       ? `> **模式**：100% 本地离线纪要 · **来源**：${platformLabel} · **日期**：${dateStr} · **时长**：${durationLabel} · **发言人**：${analysis.speakerStats.length} 位 · **字幕**：${utterances.length} 条（${analysis.totalWords} 字/词）`
@@ -544,7 +546,7 @@ export function buildByokPrompt(
   });
   let transcriptBody = transcriptLines.join("\n");
   if (transcriptBody.length > 48_000) {
-    transcriptBody = transcriptBody.slice(0, 48_000) + "\n...[truncated for context limit]";
+    transcriptBody = safeSlice(transcriptBody, 48_000) + "\n...[truncated for context limit]";
   }
 
   const user = [
@@ -596,25 +598,49 @@ export function redactSecrets(rawMessage: string, apiKey = ""): string {
     .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9._-]{6,}\b/g, "[REDACTED]")
     .replace(/\bAIza[A-Za-z0-9_-]{10,}\b/g, "[REDACTED]")
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]{6,}=*/gi, "$1[REDACTED]")
-    .replace(/((?:x-api-key|x-goog-api-key|api[_-]?key)\s*[:=]\s*)\S+/gi, "$1[REDACTED]");
+    .replace(/((?:x-api-key|x-goog-api-key|api[_-]?key)\s*[:=]\s*)\S+/gi, "$1[REDACTED]")
+    .replace(/([?&](?:key|api_key|apikey|token)=)[^&\s]+/gi, "$1[REDACTED]");
   return msg;
 }
 
-function buildCombinedAbortSignal(timeoutMs: number, userSignal?: AbortSignal): AbortSignal {
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  if (!userSignal) return timeoutSignal;
-  if (typeof AbortSignal.any === "function") {
-    return AbortSignal.any([timeoutSignal, userSignal]);
-  }
+interface ManagedAbortSignal {
+  signal: AbortSignal;
+  isTimedOut: () => boolean;
+  cleanup: () => void;
+}
+
+function createManagedAbortSignal(
+  timeoutMs: number,
+  userSignal?: AbortSignal,
+): ManagedAbortSignal {
   const controller = new AbortController();
-  const onAbort = () => controller.abort(userSignal.reason ?? timeoutSignal.reason);
-  if (userSignal.aborted || timeoutSignal.aborted) {
-    onAbort();
-  } else {
-    userSignal.addEventListener("abort", onAbort, { once: true });
-    timeoutSignal.addEventListener("abort", onAbort, { once: true });
+  let timedOut = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`));
+  }, timeoutMs);
+
+  const onUserAbort = () => {
+    controller.abort(userSignal?.reason);
+  };
+
+  if (userSignal) {
+    if (userSignal.aborted) {
+      onUserAbort();
+    } else {
+      userSignal.addEventListener("abort", onUserAbort, { once: true });
+    }
   }
-  return controller.signal;
+
+  return {
+    signal: controller.signal,
+    isTimedOut: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      userSignal?.removeEventListener("abort", onUserAbort);
+    },
+  };
 }
 
 function buildProviderRequest(
@@ -670,7 +696,8 @@ function buildProviderRequest(
       messages: [{ role: "user", content: user }],
     };
   } else if (settings.provider === "gemini") {
-    const safeModel = encodeURIComponent(model);
+    const normalizedGeminiModel = model.replace(/^models\//i, "");
+    const safeModel = encodeURIComponent(normalizedGeminiModel);
     endpoint = base.includes(":generateContent")
       ? base
       : `${base}/models/${safeModel}:generateContent`;
@@ -740,35 +767,55 @@ async function invokeProviderRequest(
     options.maxTokens ?? 2048,
   );
   const timeoutMs = options.timeoutMs ?? 90_000;
-  const signal = buildCombinedAbortSignal(timeoutMs, options.signal);
+  const managed = createManagedAbortSignal(timeoutMs, options.signal);
 
   let res: Response;
-  try {
-    res = await fetchImpl(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      signal,
-    });
-  } catch (err) {
-    if (options.signal?.aborted) {
-      const abortErr = new Error("Request cancelled by user");
-      abortErr.name = "AbortError";
-      throw abortErr;
-    }
-    const hint =
-      settings.provider === "ollama"
-        ? " (Make sure Ollama is running locally and OLLAMA_ORIGINS allows browser extensions.)"
-        : "";
-    const safeErr = redactSecrets(err instanceof Error ? err.message : String(err), apiKey);
-    throw new Error(`Network request to ${new URL(endpoint).origin} failed: ${safeErr}${hint}`);
-  }
-
   let rawText = "";
   try {
-    rawText = await res.text();
-  } catch {
-    rawText = "";
+    try {
+      res = await fetchImpl(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: managed.signal,
+      });
+    } catch (err) {
+      if (options.signal?.aborted) {
+        const abortErr = new Error("Request cancelled by user");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
+      if (managed.isTimedOut()) {
+        throw new Error(
+          `Request to ${new URL(endpoint).origin} timed out after ${Math.round(timeoutMs / 1000)}s`,
+        );
+      }
+      const hint =
+        settings.provider === "ollama"
+          ? " (Make sure Ollama is running locally and OLLAMA_ORIGINS allows browser extensions.)"
+          : "";
+      const safeErr = redactSecrets(err instanceof Error ? err.message : String(err), apiKey);
+      throw new Error(`Network request to ${new URL(endpoint).origin} failed: ${safeErr}${hint}`);
+    }
+
+    try {
+      rawText = await res.text();
+    } catch (err) {
+      if (options.signal?.aborted) {
+        const abortErr = new Error("Request cancelled by user");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
+      if (managed.isTimedOut()) {
+        throw new Error(
+          `Request to ${new URL(endpoint).origin} timed out after ${Math.round(timeoutMs / 1000)}s`,
+        );
+      }
+      const safeErr = redactSecrets(err instanceof Error ? err.message : String(err), apiKey);
+      throw new Error(`Failed to read response from ${new URL(endpoint).origin}: ${safeErr}`);
+    }
+  } finally {
+    managed.cleanup();
   }
 
   if (!res.ok) {

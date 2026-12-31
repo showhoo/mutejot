@@ -1135,3 +1135,376 @@ test("Audit Regression: MV3 background storage.session isolation, multi-tab lock
   assert.match(popSrc, /let refreshSeq = 0;/);
   assert.match(popSrc, /let isLoadingDemo = false;/);
 });
+
+test("Audit Round-2: BYOK Gemini thought filtering, OpenAI/Anthropic blocks, query-string URLs, pre-aborted AbortSignal & offline ReDoS/emoji safety", async () => {
+  const demo = createSampleMeetingBundle("en");
+  const seenUrls: string[] = [];
+
+  // 1. Gemini thinking parts (`thought: true`) MUST be excluded from summary output,
+  //    and baseUrl ending in `/models/` must NOT produce `/models/models/...`
+  const geminiThinkingFetch = (async (input: string | URL | Request) => {
+    seenUrls.push(String(input));
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                { text: "Internal chain of thought that must NOT leak", thought: true },
+                { text: "## Final Gemini Summary" },
+                { text: "- Shipped cleanly" },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+  const geminiOut = await generateByokSummary(
+    demo.meeting,
+    demo.utterances,
+    {
+      provider: "gemini",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta/models/",
+      apiKey: "test-gemini-key-9999",
+      model: "gemini-2.5-flash",
+      templateId: "executive",
+    },
+    "en",
+    geminiThinkingFetch,
+  );
+  assert.equal(geminiOut, "## Final Gemini Summary\n- Shipped cleanly");
+  assert.equal(
+    seenUrls[0],
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+  );
+
+  // 2. OpenAI-compatible array content excludes thinking/reasoning blocks & preserves query-string URLs (Azure OpenAI)
+  const azureFetch = (async (input: string | URL | Request) => {
+    seenUrls.push(String(input));
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: [
+                { type: "thinking", text: "secret reasoning" },
+                { type: "reasoning", text: "hidden thoughts" },
+                { type: "text", text: "## Azure Summary" },
+                { type: "output_text", text: "- Approved" },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+  const azureUrl =
+    "https://myres.openai.azure.com/openai/deployments/gpt4/chat/completions?api-version=2024-02-01";
+  const azureOut = await generateByokSummary(
+    demo.meeting,
+    demo.utterances,
+    {
+      provider: "openai",
+      baseUrl: azureUrl,
+      apiKey: "sk-azure-test-12345",
+      model: "gpt4",
+      templateId: "executive",
+    },
+    "en",
+    azureFetch,
+  );
+  assert.equal(azureOut, "## Azure Summary\n- Approved");
+  assert.equal(seenUrls[1], azureUrl);
+
+  // 3. Anthropic multi-block content excludes thinking blocks & Ollama `/api/` avoids `/api/api/chat`
+  const anthropicFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        content: [
+          { type: "thinking", thinking: "internal thought" },
+          { type: "text", text: "Line A" },
+          { type: "text", text: "Line B" },
+        ],
+      }),
+      { status: 200 },
+    )) as typeof fetch;
+  const claudeOut = await generateByokSummary(
+    demo.meeting,
+    demo.utterances,
+    {
+      provider: "anthropic",
+      baseUrl: "https://api.anthropic.com/v1/",
+      apiKey: "sk-ant-test-12345",
+      model: "claude-3-5-sonnet-latest",
+      templateId: "executive",
+    },
+    "en",
+    anthropicFetch,
+  );
+  assert.equal(claudeOut, "Line A\nLine B");
+
+  const ollamaFetch = (async (input: string | URL | Request) => {
+    seenUrls.push(String(input));
+    return new Response(JSON.stringify({ message: { content: "Ollama OK" } }), { status: 200 });
+  }) as typeof fetch;
+  await generateByokSummary(
+    demo.meeting,
+    demo.utterances,
+    {
+      provider: "ollama",
+      baseUrl: "http://127.0.0.1:11434/api/",
+      apiKey: "",
+      model: "llama3.2",
+      templateId: "executive",
+    },
+    "en",
+    ollamaFetch,
+  );
+  assert.equal(seenUrls[2], "http://127.0.0.1:11434/api/chat");
+
+  // 4. Pre-aborted AbortSignal MUST short-circuit with AbortError without invoking fetch
+  const preAborted = new AbortController();
+  preAborted.abort();
+  let fetchCalled = 0;
+  const spyFetch = (async () => {
+    fetchCalled++;
+    return new Response(JSON.stringify({ message: { content: "Should not run" } }), { status: 200 });
+  }) as typeof fetch;
+  await assert.rejects(
+    () =>
+      testByokConnection(
+        {
+          provider: "ollama",
+          baseUrl: "http://127.0.0.1:11434",
+          apiKey: "",
+          model: "llama3.2",
+          templateId: "executive",
+        },
+        spyFetch,
+        { signal: preAborted.signal },
+      ),
+    (err: Error) => err.name === "AbortError",
+  );
+  assert.equal(fetchCalled, 0, "fetch must NOT be called when signal is already aborted");
+
+  // 5. Linear-time EN_OWNER_ASSIGN_RE (zero ReDoS on 40k spaces) + strict separator check
+  const start = Date.now();
+  const hugeSpaceUtt: UtteranceRecord = {
+    id: "u_redos",
+    meetingId: "m1",
+    speaker: "FallbackSpk",
+    text: `owner${" ".repeat(40_000)}!`,
+    timestampMs: Date.now(),
+    relativeSec: 0,
+    tag: "none",
+    pinned: false,
+  };
+  assert.equal(detectActionOwner(hugeSpaceUtt), "FallbackSpk");
+  assert.ok(Date.now() - start < 250, "EN_OWNER_ASSIGN_RE must run in linear time without ReDoS");
+  assert.equal(
+    detectActionOwner({ ...hugeSpaceUtt, text: "This was assigned toBob yesterday" }),
+    "FallbackSpk",
+  );
+  assert.equal(
+    detectActionOwner({ ...hugeSpaceUtt, text: "Assigned to Alice Chen by Friday" }),
+    "Alice Chen",
+  );
+  assert.equal(
+    detectActionOwner({ ...hugeSpaceUtt, text: "Owner: Bob Smith will review" }),
+    "Bob Smith",
+  );
+  assert.equal(
+    detectActionOwner({ ...hugeSpaceUtt, text: "The owner will review this tomorrow" }),
+    "FallbackSpk",
+  );
+
+  // 6. Pure-emoji transcript summarizes cleanly without NaN
+  const emojiUtt: UtteranceRecord = {
+    id: "u_emoji",
+    meetingId: demo.meeting.id,
+    speaker: "🎉",
+    text: "👍👍👍",
+    timestampMs: demo.meeting.startedAt,
+    relativeSec: 0,
+    tag: "none",
+    pinned: false,
+  };
+  const emojiSummary = generateOfflineSummary(demo.meeting, [emojiUtt], "executive", "en");
+  assert.equal(emojiSummary.includes("NaN"), false);
+  assert.match(emojiSummary, /100\.0%/);
+});
+
+test("Audit Round-2: Teams/Zoom nested BEM dedupe, URL/time parseColonCaption guards & plain-text angle-bracket preservation", () => {
+  // 1. Teams Fluent UI v9 BEM nested elements (`fui-ChatMessage__author` / `fui-ChatMessage__body`)
+  const authorNode: QueryableNode = {
+    textContent: "Alice",
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const bodyNode: QueryableNode = {
+    textContent: "Let's ship v0.2 today.",
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const teamsOuter: QueryableNode = {
+    textContent: "Alice Let's ship v0.2 today.",
+    getAttribute: (n) => (n === "data-message-id" ? "tm_1" : null),
+    querySelector: (sel) => (sel === '[class*="author" i]' ? authorNode : null),
+    querySelectorAll: () => [],
+    contains: (other: unknown) => other === authorNode || other === bodyNode,
+  };
+  const teamsDoc: DocumentLike = {
+    textContent: "",
+    querySelector: (sel) =>
+      sel === '[data-tid="closed-captions-renderer"]'
+        ? {
+            textContent: "",
+            querySelector: () => null,
+            querySelectorAll: (s) =>
+              s === '[class*="fui-ChatMessage"]' ? [teamsOuter, authorNode, bodyNode] : [],
+          }
+        : null,
+    querySelectorAll: () => [],
+  };
+  const teamsRes = extractCaptionsFromDocument("microsoft-teams", teamsDoc);
+  assert.equal(teamsRes.captions.length, 1);
+  assert.equal(teamsRes.captions[0]!.speaker, "Alice");
+  assert.equal(teamsRes.captions[0]!.text, "Let's ship v0.2 today.");
+
+  // 2. Zoom fallback container with URL or clock time must NOT extract "https" / "10" as speaker
+  const makeZoomFallbackDoc = (text: string): DocumentLike => ({
+    textContent: "",
+    querySelector: (sel) =>
+      sel === ".live-transcription-subtitle__box"
+        ? {
+            textContent: text,
+            querySelector: () => null,
+            querySelectorAll: () => [],
+          }
+        : null,
+    querySelectorAll: () => [],
+  });
+  const urlZoom = extractCaptionsFromDocument(
+    "zoom-web",
+    makeZoomFallbackDoc("https://meet.google.com/abc-defg-hij"),
+  );
+  assert.equal(urlZoom.captions[0]!.speaker, "Speaker");
+  assert.equal(urlZoom.captions[0]!.text, "https://meet.google.com/abc-defg-hij");
+
+  const clockZoom = extractCaptionsFromDocument(
+    "zoom-web",
+    makeZoomFallbackDoc("At 10:30 we start the demo"),
+  );
+  assert.equal(clockZoom.captions[0]!.speaker, "Speaker");
+  assert.equal(clockZoom.captions[0]!.text, "At 10:30 we start the demo");
+
+  const longSentenceZoom = extractCaptionsFromDocument(
+    "zoom-web",
+    makeZoomFallbackDoc("Quick update on Q3 launch plan: ship Thursday"),
+  );
+  assert.equal(longSentenceZoom.captions[0]!.speaker, "Speaker");
+
+  // 3. Plain-text transcript preserves <email>, Array<string>, <v0.2.0> and does NOT misparse URLs/times
+  const plainTxt = [
+    "Alice: Email <bob@company.com> about Array<string> and <v0.2.0> release.",
+    "Visit https://example.com/docs for details.",
+    "At 10:30 we review ratio 16:9 layout.",
+  ].join("\n");
+  const parsedPlain = parseTranscriptText(plainTxt);
+  assert.equal(parsedPlain.utterances.length, 3);
+  assert.equal(parsedPlain.utterances[0]!.speaker, "Alice");
+  assert.equal(
+    parsedPlain.utterances[0]!.text,
+    "Email <bob@company.com> about Array<string> and <v0.2.0> release.",
+  );
+  assert.equal(parsedPlain.utterances[1]!.speaker, "Speaker");
+  assert.equal(parsedPlain.utterances[1]!.text, "Visit https://example.com/docs for details.");
+  assert.equal(parsedPlain.utterances[2]!.speaker, "Speaker");
+  assert.equal(parsedPlain.utterances[2]!.text, "At 10:30 we review ratio 16:9 layout.");
+});
+
+test("Audit Round-2: Case-insensitive speaker merge, ended-meeting manual relativeSec, Markdown single-line lists & Hub/Background guards", () => {
+  const now = 1_750_000_000_000;
+  const utterances: UtteranceRecord[] = [
+    {
+      id: "u1",
+      meetingId: "m1",
+      speaker: "Alice",
+      text: "First line\n\nSecond paragraph",
+      timestampMs: now,
+      relativeSec: 5,
+      tag: "action",
+      pinned: false,
+    },
+    {
+      id: "u2",
+      meetingId: "m1",
+      speaker: "Bob",
+      text: "Second line",
+      timestampMs: now + 5_000,
+      relativeSec: 10,
+      tag: "none",
+      pinned: false,
+    },
+  ];
+
+  // No-op self-rename produces 0 changed records
+  const noop = renameSpeakerInUtterances(utterances, "Alice", "Alice");
+  assert.equal(noop.changed.length, 0);
+
+  // Renaming "Alice" to "bob" merges with existing "Bob" case-insensitively with zero split duplicates
+  const merged = renameSpeakerInUtterances(utterances, "Alice", "bob");
+  assert.equal(merged.changed.length, 2);
+  assert.ok(merged.utterances.every((u) => u.speaker === "bob"));
+  const meta = recomputeMeetingMetadata(
+    {
+      id: "m1",
+      title: "Merge Test",
+      platform: "manual",
+      url: "",
+      startedAt: now,
+      endedAt: now + 60_000,
+      language: "en",
+      participants: ["Alice", "Bob"],
+      utteranceCount: 2,
+      wordCount: 5,
+      tags: [],
+      status: "ended",
+    },
+    merged.utterances,
+  );
+  assert.deepEqual(meta.participants, ["bob"]);
+
+  // Markdown exporter keeps multi-line utterance on a single list line and dedupes participants case-insensitively
+  const md = exportMarkdown({
+    meeting: { ...meta, participants: ["Alice", "alice", "Bob"] },
+    utterances,
+  });
+  assert.match(md, /participants: \["Alice", "Bob"\]/);
+  assert.match(md, /- `\[00:05\]` \*\*Alice\*\* \[✅ Action\]: First line Second paragraph/);
+
+  // CaptionMerger.appendManual respects explicit relativeSecOverride for ended meetings (no 720h explosion)
+  const oldStartedAt = now - 30 * 24 * 3600 * 1000; // 30 days ago
+  const merger = new CaptionMerger({
+    meetingId: "m_old",
+    startedAt: oldStartedAt,
+    initialUtterances: [{ ...utterances[0]!, meetingId: "m_old", relativeSec: 405 }],
+  });
+  const added = merger.appendManual("You", "Follow-up note", "none", now, 415);
+  assert.ok(added);
+  assert.equal(added.relativeSec, 415);
+
+  // Verify background.ts & hub.ts Round-2 guard invariants
+  const bgSrc = fs.readFileSync(path.join(root, "src/background/background.ts"), "utf8");
+  assert.match(bgSrc, /if \(!normalizeCaptionText\(msg\.text\)\)/);
+  assert.match(bgSrc, /if \(!isLiveMeeting && meeting\.status === "ended"\)/);
+  assert.match(bgSrc, /st\.status !== "idle" && \(st\.tabId === senderTabId/);
+
+  const hubSrc = fs.readFileSync(path.join(root, "src/ui/hub.ts"), "utf8");
+  assert.match(hubSrc, /let titleBoundMeetingId: string \| null = null;/);
+  assert.match(hubSrc, /titleBoundMeetingId !== targetBundle\.meeting\.id/);
+  assert.match(hubSrc, /function canReuseSavedByokKey\(/);
+});

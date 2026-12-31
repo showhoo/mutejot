@@ -140,6 +140,7 @@ let refreshSeq = 0;
 let editingUtteranceId: string | null = null;
 let pendingBroadcastRefresh = false;
 let renamingSpeakerOld = "";
+let titleBoundMeetingId: string | null = null;
 
 // DOM References
 const brandTitle = document.getElementById("hub-brand-title")!;
@@ -687,6 +688,7 @@ function renderSelectedMeeting(): void {
 
   if (!selectedBundle) {
     titleInput.value = "";
+    titleBoundMeetingId = null;
     filterStatusBar.hidden = true;
     summaryHeaderBar.hidden = true;
     clearChildren(meetingMetaEl);
@@ -730,8 +732,9 @@ function renderSelectedMeeting(): void {
   }
 
   const { meeting, utterances, summaries } = selectedBundle;
-  if (document.activeElement !== titleInput) {
+  if (document.activeElement !== titleInput || titleBoundMeetingId !== meeting.id) {
     titleInput.value = meeting.title;
+    titleBoundMeetingId = meeting.id;
   }
 
   // Metadata bar
@@ -746,18 +749,27 @@ function renderSelectedMeeting(): void {
   meetingMetaEl.appendChild(el("span", { text: `${utterances.length} ${t(currentLang, "utterancesUnit")}` }));
   meetingMetaEl.appendChild(el("span", { text: `${totalWords} ${t(currentLang, "wordsUnit")}` }));
 
-  // Update speaker dropdown
-  const speakers = Array.from(new Set(utterances.map((u) => u.speaker)));
+  // Update speaker dropdown (deduplicated case-insensitively)
+  const speakerMap = new Map<string, string>();
+  for (const u of utterances) {
+    const key = u.speaker.toLowerCase();
+    if (!speakerMap.has(key)) speakerMap.set(key, u.speaker);
+  }
+  const speakers = Array.from(speakerMap.values());
   const prevSpeaker = speakerFilter;
+  const prevSpeakerLower = prevSpeaker.toLowerCase();
   clearChildren(speakerFilterSelect);
   speakerFilterSelect.appendChild(el("option", { value: "all", text: t(currentLang, "allSpeakers") }));
+  let matchedSpeakerValue: string | null = null;
   for (const spk of speakers) {
+    const isMatch = prevSpeaker !== "all" && spk.toLowerCase() === prevSpeakerLower;
+    if (isMatch) matchedSpeakerValue = spk;
     speakerFilterSelect.appendChild(
-      el("option", { value: spk, text: spk, selected: spk === prevSpeaker }),
+      el("option", { value: spk, text: spk, selected: isMatch }),
     );
   }
-  if (prevSpeaker !== "all" && !speakers.includes(prevSpeaker)) {
-    speakerFilter = "all";
+  if (prevSpeaker !== "all") {
+    speakerFilter = matchedSpeakerValue ?? "all";
   }
 
   // Transcript cards + Filter feedback
@@ -1021,6 +1033,15 @@ async function selectMeeting(
 ): Promise<void> {
   const seq = options.seq ?? ++refreshSeq;
   const switchingMeeting = meetingId !== selectedMeetingId;
+  if (
+    switchingMeeting &&
+    document.activeElement === titleInput &&
+    selectedBundle &&
+    titleBoundMeetingId === selectedBundle.meeting.id &&
+    meetings.some((m) => m.id === selectedBundle!.meeting.id)
+  ) {
+    titleInput.blur();
+  }
   selectedMeetingId = meetingId;
 
   if (switchingMeeting || !options.preserveFilters) {
@@ -1219,11 +1240,15 @@ titleInput.addEventListener("keydown", (ev) => {
 
 titleInput.addEventListener("change", async () => {
   const targetBundle = selectedBundle;
-  if (!targetBundle) return;
+  if (!targetBundle || titleBoundMeetingId !== targetBundle.meeting.id) return;
   const targetId = targetBundle.meeting.id;
   const nextTitle = safeSlice(titleInput.value.trim(), 160);
   if (!nextTitle) {
     titleInput.value = targetBundle.meeting.title;
+    return;
+  }
+  if (nextTitle === targetBundle.meeting.title) {
+    titleInput.value = nextTitle;
     return;
   }
   const nextMeeting: MeetingRecord = { ...targetBundle.meeting, title: nextTitle };
@@ -1335,11 +1360,15 @@ renameForm.addEventListener("submit", async (ev) => {
     await putMeetingAndUtterances(nextMeeting, changed);
     const oldLower = normalizeSpeakerName(oldSpeaker).toLowerCase();
     const cleanNext = normalizeSpeakerName(nextSpeaker);
+    const nextLower = cleanNext.toLowerCase();
     meetings = meetings.map((m) => (m.id === targetId ? { ...nextMeeting } : m));
     if (selectedBundle && selectedBundle.meeting.id === targetId) {
       selectedBundle.utterances = updatedList;
       selectedBundle.meeting = nextMeeting;
-      if (speakerFilter !== "all" && speakerFilter.toLowerCase() === oldLower) {
+      if (
+        speakerFilter !== "all" &&
+        (speakerFilter.toLowerCase() === oldLower || speakerFilter.toLowerCase() === nextLower)
+      ) {
         speakerFilter = cleanNext;
       }
       renderSelectedMeeting();
@@ -1744,8 +1773,19 @@ btnGenerate.addEventListener("click", () => {
 // ============================================================================
 // BYOK Settings Native <dialog>
 // ============================================================================
+function canReuseSavedByokKey(provider: ByokProvider, baseUrl: string): boolean {
+  if (provider === "ollama" || !byokSettings.apiKey.trim()) return false;
+  if (provider !== byokSettings.provider) return false;
+  const savedOrigin = extractOriginPattern(byokSettings.baseUrl);
+  const nextOrigin = extractOriginPattern(baseUrl);
+  return Boolean(savedOrigin && nextOrigin && savedOrigin === nextOrigin);
+}
+
 function syncByokKeyStatus(): void {
-  if (byokSettings.apiKey.trim()) {
+  const dialogOpen = dlgByok.open;
+  const checkProvider = dialogOpen ? (byokProviderSelect.value as ByokProvider) : byokSettings.provider;
+  const checkUrl = dialogOpen ? normalizeByokBaseUrl(byokBaseUrlInput.value) : byokSettings.baseUrl;
+  if (canReuseSavedByokKey(checkProvider, checkUrl)) {
     byokKeyStatus.textContent = `${t(currentLang, "byokKeySaved")}${maskApiKey(byokSettings.apiKey)}`;
   } else {
     byokKeyStatus.textContent = "";
@@ -1823,12 +1863,14 @@ attachDialogBehavior(dlgByok, {
 
 byokBaseUrlInput.addEventListener("input", () => {
   byokBaseUrlInput.setCustomValidity("");
+  syncByokKeyStatus();
 });
 
 byokBaseUrlInput.addEventListener("blur", () => {
   if (byokBaseUrlInput.value.trim()) {
     validateByokBaseUrlField();
   }
+  syncByokKeyStatus();
 });
 
 byokProviderSelect.addEventListener("change", () => {
@@ -1839,6 +1881,7 @@ byokProviderSelect.addEventListener("change", () => {
   byokBaseUrlInput.setCustomValidity("");
   byokModelInput.placeholder = preset.model;
   byokModelInput.value = preset.model;
+  syncByokKeyStatus();
   setByokTestFeedback("");
 });
 
@@ -1872,7 +1915,9 @@ btnByokTest.addEventListener("click", () => {
   }
 
   const candidateProvider = byokProviderSelect.value as ByokProvider;
-  const candidateKey = byokApiKeyInput.value.trim() || byokSettings.apiKey.trim();
+  const candidateKey =
+    byokApiKeyInput.value.trim() ||
+    (canReuseSavedByokKey(candidateProvider, baseUrlVal) ? byokSettings.apiKey.trim() : "");
   if (candidateProvider !== "ollama" && !candidateKey) {
     setByokTestFeedback(t(currentLang, "byokNeedsConfig"), "err");
     byokApiKeyInput.focus();
@@ -1933,11 +1978,16 @@ byokForm.addEventListener("submit", async (ev) => {
   }
 
   const typedKey = byokApiKeyInput.value.trim();
+  const nextProvider = byokProviderSelect.value as ByokProvider;
+  const nextApiKey =
+    nextProvider === "ollama"
+      ? ""
+      : typedKey || (canReuseSavedByokKey(nextProvider, baseUrlVal) ? byokSettings.apiKey : "");
   const nextSettings: ByokSettings = {
-    provider: byokProviderSelect.value as ByokProvider,
+    provider: nextProvider,
     baseUrl: baseUrlVal,
     model: byokModelInput.value.trim(),
-    apiKey: typedKey || byokSettings.apiKey,
+    apiKey: nextApiKey,
     templateId: summaryTemplateId,
   };
   try {

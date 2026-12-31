@@ -54,33 +54,49 @@ function stripSubtitleMarkup(raw: string): string {
   );
 }
 
-function splitSpeakerAndText(rawLine: string): { speaker: string; text: string } {
+function splitSpeakerAndText(
+  rawLine: string,
+  stripMarkup = true,
+): { speaker: string; text: string } {
   const normalizedRaw = normalizeCaptionText(rawLine);
 
-  // First check WebVTT voice tag anywhere near start (even wrapped in <i><v.cls Name>...</v></i>)
-  const voiceMatch = VTT_VOICE_TAG_RE.exec(normalizedRaw);
-  if (voiceMatch && voiceMatch[1]) {
-    const voiceSpeaker = normalizeSpeakerName(decodeBasicEntities(voiceMatch[1]));
-    const afterVoice = normalizedRaw.replace(VTT_VOICE_TAG_RE, "");
-    const cleanText = normalizeCaptionText(stripSubtitleMarkup(afterVoice));
-    return { speaker: voiceSpeaker, text: cleanText };
+  if (stripMarkup) {
+    // First check WebVTT voice tag anywhere near start (even wrapped in <i><v.cls Name>...</v></i>)
+    const voiceMatch = VTT_VOICE_TAG_RE.exec(normalizedRaw);
+    if (voiceMatch && voiceMatch[1]) {
+      const voiceSpeaker = normalizeSpeakerName(decodeBasicEntities(voiceMatch[1]));
+      const afterVoice = normalizedRaw.replace(VTT_VOICE_TAG_RE, "");
+      const cleanText = normalizeCaptionText(stripSubtitleMarkup(afterVoice));
+      return { speaker: voiceSpeaker, text: cleanText };
+    }
   }
 
-  const clean = normalizeCaptionText(stripSubtitleMarkup(normalizedRaw));
+  const clean = stripMarkup
+    ? normalizeCaptionText(stripSubtitleMarkup(normalizedRaw))
+    : normalizedRaw;
 
   // Match "Alice Chen: We should..." or "张经理：明天前确认..."
-  const colonMatch = /^([^:：\n]{1,48})[:：]\s*(.+)$/.exec(clean);
-  if (colonMatch) {
-    const candidateSpeaker = colonMatch[1]!.trim();
-    // Avoid mistaking timestamps or URLs like "https://..." for a speaker name
+  const colonMatch = /^([^:：\n]{1,48})([:：])(\s*)(.+)$/.exec(clean);
+  if (colonMatch && colonMatch[1] && colonMatch[4]) {
+    const candidateSpeaker = colonMatch[1].trim();
+    const colon = colonMatch[2]!;
+    const sepSpace = colonMatch[3] ?? "";
+    const candidateText = normalizeCaptionText(colonMatch[4]);
+    const isUrl = candidateText.startsWith("//") || /^https?$/i.test(candidateSpeaker);
+    const isClockOrRatio =
+      colon === ":" && !sepSpace && /\d$/.test(candidateSpeaker) && /^\d/.test(candidateText);
+    // Avoid mistaking timestamps, clock ratios, or URLs ("https://...", "Visit https://...") for a speaker name
     if (
-      !/^https?$/i.test(candidateSpeaker) &&
+      candidateSpeaker &&
+      candidateText &&
+      !isUrl &&
+      !isClockOrRatio &&
       !/^\d{1,3}$/.test(candidateSpeaker) &&
       candidateSpeaker.split(/\s+/).length <= 5
     ) {
       return {
         speaker: normalizeSpeakerName(candidateSpeaker),
-        text: normalizeCaptionText(colonMatch[2]!),
+        text: candidateText,
       };
     }
   }
@@ -219,7 +235,7 @@ export function parseTranscriptText(
         seqSec += 12;
       }
 
-      const { speaker, text } = splitSpeakerAndText(rest);
+      const { speaker, text } = splitSpeakerAndText(rest, false);
       if (!text) continue;
 
       utterances.push({

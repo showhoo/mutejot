@@ -350,12 +350,23 @@ export class CaptionMerger {
   /**
    * Appends a manual user note/utterance without deduplicating into live captions.
    */
-  appendManual(speaker: string, text: string, tag: UtteranceTag = "none", timestampMs = Date.now()): UtteranceRecord | null {
+  appendManual(
+    speaker: string,
+    text: string,
+    tag: UtteranceTag = "none",
+    timestampMs = Date.now(),
+    relativeSecOverride?: number,
+  ): UtteranceRecord | null {
     const cleanText = normalizeCaptionText(text);
     if (!cleanText) return null;
     const cleanSpeaker = normalizeSpeakerName(speaker);
     const ts = Number.isFinite(timestampMs) ? timestampMs : Date.now();
-    const relativeSec = Math.max(0, Math.round((ts - this.startedAt) / 1000));
+    const relativeSec =
+      typeof relativeSecOverride === "number" &&
+      Number.isFinite(relativeSecOverride) &&
+      relativeSecOverride >= 0
+        ? Math.min(604_800, Math.round(relativeSecOverride))
+        : Math.max(0, Math.round((ts - this.startedAt) / 1000));
     const item: UtteranceRecord = {
       id: createId("utt"),
       meetingId: this.meetingId,

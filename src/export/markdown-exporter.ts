@@ -25,6 +25,10 @@ function yamlEscape(val: string): string {
   return `"${safe.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
+function singleLineMd(val: string): string {
+  return String(val || "").replace(/[\r\n\u0085\u2028\u2029]+/g, " ").trim();
+}
+
 export interface MarkdownExportInput {
   meeting: MeetingRecord;
   utterances: readonly UtteranceRecord[];
@@ -41,9 +45,13 @@ export function exportMarkdown(input: MarkdownExportInput): string {
   const dateOnly = formatIsoDate(meeting.startedAt);
   const maxRelSec = utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
   const durationLabel = formatDuration(meeting.startedAt, meeting.endedAt, maxRelSec);
-  const participants = Array.from(
-    new Set([...meeting.participants, ...utterances.map((u) => u.speaker)]),
-  ).filter(Boolean);
+  const participantMap = new Map<string, string>();
+  for (const rawName of [...meeting.participants, ...utterances.map((u) => u.speaker)]) {
+    const clean = singleLineMd(rawName);
+    const key = clean.toLowerCase();
+    if (clean && !participantMap.has(key)) participantMap.set(key, clean);
+  }
+  const participants = Array.from(participantMap.values());
 
   const safeTitle =
     stripControlChars(String(meeting.title || "Meeting Notes").replace(/[\r\n\u0085\u2028\u2029]+/g, " ")).trim() ||
@@ -74,7 +82,7 @@ export function exportMarkdown(input: MarkdownExportInput): string {
     lines.push(isZh ? "## 待办行动项" : "## Action Items", "");
     for (const a of analysis.actions) {
       const due = a.deadline ? (isZh ? ` *(截止：${a.deadline})*` : ` *(Due: ${a.deadline})*`) : "";
-      lines.push(`- [ ] **${a.speaker}** \`${formatRelativeTime(a.relativeSec)}\`: ${a.text}${due}`);
+      lines.push(`- [ ] **${singleLineMd(a.speaker)}** \`${formatRelativeTime(a.relativeSec)}\`: ${singleLineMd(a.text)}${due}`);
     }
     lines.push("");
   }
@@ -111,7 +119,7 @@ export function exportMarkdown(input: MarkdownExportInput): string {
       const ts = formatRelativeTime(u.relativeSec);
       const tagBadge =
         u.tag !== "none" ? ` [${getTagIcon(u.tag)} ${getTagLabel(u.tag, lang)}]` : "";
-      lines.push(`- \`[${ts}]\` **${u.speaker}**${tagBadge}: ${u.text}`);
+      lines.push(`- \`[${ts}]\` **${singleLineMd(u.speaker)}**${tagBadge}: ${singleLineMd(u.text)}`);
     }
   }
 

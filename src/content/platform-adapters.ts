@@ -115,11 +115,34 @@ function queryAllFirstMatch(root: QueryableNode, selectors: readonly string[]): 
   return [];
 }
 
+function deduplicateNestedNodes(nodes: readonly QueryableNode[]): QueryableNode[] {
+  return nodes.filter(
+    (node) => !nodes.some((other) => other !== node && nodeContains(other, node)),
+  );
+}
+
 function parseColonCaption(raw: string): { speaker: string; text: string } {
   const clean = normalizeCaptionText(raw);
-  const m = /^([^:：\n]{1,42})[:：]\s*(.+)$/.exec(clean);
-  if (m && m[1] && m[2]) {
-    return { speaker: normalizeSpeakerName(m[1]), text: normalizeCaptionText(m[2]) };
+  const m = /^([^:：\n]{1,42})([:：])(\s*)(.+)$/.exec(clean);
+  if (m && m[1] && m[4]) {
+    const candidateSpeaker = m[1].trim();
+    const colon = m[2]!;
+    const sepSpace = m[3] ?? "";
+    const candidateText = normalizeCaptionText(m[4]);
+    const isUrl = candidateText.startsWith("//") || /^https?$/i.test(candidateSpeaker);
+    const isClockOrRatio =
+      colon === ":" && !sepSpace && /\d$/.test(candidateSpeaker) && /^\d/.test(candidateText);
+    const isNumericPrefix = /^\d{1,3}$/.test(candidateSpeaker);
+    if (
+      candidateSpeaker &&
+      candidateText &&
+      !isUrl &&
+      !isClockOrRatio &&
+      !isNumericPrefix &&
+      candidateSpeaker.split(/\s+/).length <= 5
+    ) {
+      return { speaker: normalizeSpeakerName(candidateSpeaker), text: candidateText };
+    }
   }
   return { speaker: "Speaker", text: clean };
 }
@@ -167,11 +190,7 @@ function extractGoogleMeetCaptions(doc: DocumentLike): CaptionExtractionResult {
     return { platform: "google-meet", containerFound: false, captions: [] };
   }
 
-  const rawBlocks = queryAllFirstMatch(container, MEET_BLOCK_SELECTORS);
-  // Deduplicate nested descendant matches (e.g., outer & inner [data-sender-name] nodes)
-  const blocks = rawBlocks.filter(
-    (b) => !rawBlocks.some((other) => other !== b && nodeContains(other, b)),
-  );
+  const blocks = deduplicateNestedNodes(queryAllFirstMatch(container, MEET_BLOCK_SELECTORS));
   const captions: ExtractedCaption[] = [];
 
   if (blocks.length > 0) {
@@ -254,7 +273,7 @@ function extractTeamsCaptions(doc: DocumentLike): CaptionExtractionResult {
     return { platform: "microsoft-teams", containerFound: false, captions: [] };
   }
 
-  const items = queryAllFirstMatch(container, TEAMS_ITEM_SELECTORS);
+  const items = deduplicateNestedNodes(queryAllFirstMatch(container, TEAMS_ITEM_SELECTORS));
   const captions: ExtractedCaption[] = [];
 
   if (items.length > 0) {
@@ -339,7 +358,7 @@ function extractZoomCaptions(doc: DocumentLike): CaptionExtractionResult {
     return { platform: "zoom-web", containerFound: false, captions: [] };
   }
 
-  const items = queryAllFirstMatch(container, ZOOM_ITEM_SELECTORS);
+  const items = deduplicateNestedNodes(queryAllFirstMatch(container, ZOOM_ITEM_SELECTORS));
   const captions: ExtractedCaption[] = [];
 
   if (items.length > 0) {

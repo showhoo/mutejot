@@ -178,6 +178,9 @@ export async function buildZip(entries: readonly ZipEntryInput[]): Promise<Uint8
       throw new Error("ZIP entry path exceeds 65535 bytes");
     }
     const rawBytes = typeof item.data === "string" ? encodeUtf8(item.data) : item.data;
+    if (rawBytes.byteLength > 0xffffffff) {
+      throw new Error("ZIP entry exceeds 4 GiB PKZIP uint32 size limit");
+    }
     const entryCrc = crc32(rawBytes);
     const { dosTime, dosDate } = dateToDos(item.mtime ?? new Date());
 
@@ -207,9 +210,15 @@ export async function buildZip(entries: readonly ZipEntryInput[]): Promise<Uint8
 
     localSectionBytes += 30 + nameBytes.byteLength + compBytes.byteLength;
     centralDirBytes += 46 + nameBytes.byteLength;
+    if (localSectionBytes > 0xffffffff || centralDirBytes > 0xffffffff) {
+      throw new Error("ZIP archive exceeds 4 GiB PKZIP uint32 offset limit");
+    }
   }
 
   const totalSize = localSectionBytes + centralDirBytes + 22;
+  if (totalSize > 0xffffffff) {
+    throw new Error("ZIP archive exceeds 4 GiB PKZIP size limit");
+  }
   const out = new Uint8Array(totalSize);
   const view = new DataView(out.buffer);
   let cursor = 0;

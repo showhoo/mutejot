@@ -243,7 +243,15 @@ export function recomputeMeetingMetadata(
   meeting: MeetingRecord,
   utterances: readonly UtteranceRecord[],
 ): MeetingRecord {
-  const participants = Array.from(new Set(utterances.map((u) => u.speaker).filter(Boolean)));
+  const participantMap = new Map<string, string>();
+  for (const u of utterances) {
+    const name = normalizeSpeakerName(u.speaker);
+    const key = name.toLowerCase();
+    if (name && !participantMap.has(key)) {
+      participantMap.set(key, name);
+    }
+  }
+  const participants = Array.from(participantMap.values());
   const wordCount = utterances.reduce((sum, u) => sum + countWords(u.text), 0);
   return {
     ...meeting,
@@ -281,9 +289,12 @@ export function renameSpeakerInUtterances(
 ): { utterances: UtteranceRecord[]; changed: UtteranceRecord[] } {
   const targetKey = normalizeSpeakerName(oldSpeaker).toLowerCase();
   const cleanNext = normalizeSpeakerName(newSpeaker);
+  const nextKey = cleanNext.toLowerCase();
   const changed: UtteranceRecord[] = [];
   const nextList = utterances.map((u) => {
-    if (normalizeSpeakerName(u.speaker).toLowerCase() === targetKey) {
+    const currentKey = normalizeSpeakerName(u.speaker).toLowerCase();
+    if (currentKey === targetKey || currentKey === nextKey) {
+      if (u.speaker === cleanNext) return u;
       const updated: UtteranceRecord = { ...u, speaker: cleanNext };
       changed.push(updated);
       return updated;
@@ -677,7 +688,12 @@ export function parseMeetingBackupJson(
       });
     }
 
-    const participants = Array.from(new Set(utterances.map((u) => u.speaker)));
+    const participantMap = new Map<string, string>();
+    for (const u of utterances) {
+      const key = u.speaker.toLowerCase();
+      if (!participantMap.has(key)) participantMap.set(key, u.speaker);
+    }
+    const participants = Array.from(participantMap.values());
     const wordCount = utterances.reduce((sum, u) => sum + countWords(u.text), 0);
 
     result.push({

@@ -47,7 +47,7 @@ const DEADLINE_PATTERNS = [
 const ZH_OWNER_ASSIGN_RE =
   /由([\u4E00-\u9FFFA-Za-z][\u4E00-\u9FFFA-Za-z0-9]{0,11})(?:来|去)?(?:负责|牵头|跟进|完成|处理|整理|对接|确认|发送|输出)/;
 const EN_OWNER_ASSIGN_RE =
-  /\b(?:assigned to|owner[:\s]+)\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)|@([A-Za-z][A-Za-z0-9._-]{1,24})\b/;
+  /\b(?:[Aa](?:ssigned|SSIGNED)\s+[Tt](?:o|O)\s+|[Oo](?:wner|WNER)(?::\s*|\s+))([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)|@([A-Za-z][A-Za-z0-9._-]{1,24})\b/;
 
 const QUESTION_START_RE =
   /^(?:how|what|when|where|why|who|should we|could we|can we|do we|is there|are we|would it)\b/i;
@@ -656,7 +656,8 @@ function buildProviderRequest(
     );
   }
 
-  const base = settings.baseUrl.trim().replace(/\/+$/, "");
+  const parsedUrl = new URL(settings.baseUrl.trim());
+  const basePath = parsedUrl.pathname.replace(/\/+$/, "");
   const model = settings.model.trim();
   if (!model) {
     throw new Error("Model name is required for BYOK AI summary.");
@@ -672,7 +673,10 @@ function buildProviderRequest(
   let body: Record<string, unknown> = {};
 
   if (settings.provider === "openai") {
-    endpoint = base.endsWith("/chat/completions") ? base : `${base}/chat/completions`;
+    parsedUrl.pathname = basePath.endsWith("/chat/completions")
+      ? basePath
+      : `${basePath}/chat/completions`;
+    endpoint = parsedUrl.toString();
     headers.Authorization = `Bearer ${apiKey}`;
     body = {
       model,
@@ -684,7 +688,8 @@ function buildProviderRequest(
       ],
     };
   } else if (settings.provider === "anthropic") {
-    endpoint = base.endsWith("/messages") ? base : `${base}/messages`;
+    parsedUrl.pathname = basePath.endsWith("/messages") ? basePath : `${basePath}/messages`;
+    endpoint = parsedUrl.toString();
     headers["x-api-key"] = apiKey;
     headers["anthropic-version"] = "2023-06-01";
     headers["anthropic-dangerous-direct-browser-access"] = "true";
@@ -698,9 +703,14 @@ function buildProviderRequest(
   } else if (settings.provider === "gemini") {
     const normalizedGeminiModel = model.replace(/^models\//i, "");
     const safeModel = encodeURIComponent(normalizedGeminiModel);
-    endpoint = base.includes(":generateContent")
-      ? base
-      : `${base}/models/${safeModel}:generateContent`;
+    if (!basePath.includes(":generateContent")) {
+      parsedUrl.pathname = basePath.endsWith("/models")
+        ? `${basePath}/${safeModel}:generateContent`
+        : `${basePath}/models/${safeModel}:generateContent`;
+    } else {
+      parsedUrl.pathname = basePath;
+    }
+    endpoint = parsedUrl.toString();
     headers["x-goog-api-key"] = apiKey;
     body = {
       systemInstruction: { parts: [{ text: system }] },
@@ -709,7 +719,14 @@ function buildProviderRequest(
     };
   } else {
     // Local Ollama (`http://127.0.0.1:11434/api/chat`)
-    endpoint = base.endsWith("/api/chat") ? base : `${base}/api/chat`;
+    if (basePath.endsWith("/api/chat")) {
+      parsedUrl.pathname = basePath;
+    } else if (basePath.endsWith("/api")) {
+      parsedUrl.pathname = `${basePath}/chat`;
+    } else {
+      parsedUrl.pathname = `${basePath}/api/chat`;
+    }
+    endpoint = parsedUrl.toString();
     body = {
       model,
       stream: false,
@@ -731,7 +748,19 @@ function extractTextFromProviderJson(provider: ByokSettings["provider"], data: a
     if (typeof content === "string") return content;
     if (Array.isArray(content)) {
       return content
-        .map((part: any) => (typeof part?.text === "string" ? part.text : ""))
+        .map((part: any) => {
+          if (typeof part === "string") return part;
+          if (
+            part &&
+            typeof part === "object" &&
+            typeof part.text === "string" &&
+            (part.type === undefined || part.type === "text" || part.type === "output_text")
+          ) {
+            return part.text;
+          }
+          return "";
+        })
+        .filter(Boolean)
         .join("\n");
     }
     return "";
@@ -741,12 +770,17 @@ function extractTextFromProviderJson(provider: ByokSettings["provider"], data: a
     return blocks
       .filter((b: any) => b?.type === "text" && typeof b?.text === "string")
       .map((b: any) => b.text)
+      .filter(Boolean)
       .join("\n");
   }
   if (provider === "gemini") {
     const parts = data?.candidates?.[0]?.content?.parts;
     if (Array.isArray(parts)) {
-      return parts.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("\n");
+      return parts
+        .filter((p: any) => p?.thought !== true && typeof p?.text === "string")
+        .map((p: any) => p.text)
+        .filter(Boolean)
+        .join("\n");
     }
     return "";
   }
@@ -760,6 +794,11 @@ async function invokeProviderRequest(
   fetchImpl: FetchLike,
   options: ByokRequestOptions & { maxTokens?: number } = {},
 ): Promise<string> {
+  if (options.signal?.aborted) {
+    const abortErr = new Error("Request cancelled by user");
+    abortErr.name = "AbortError";
+    throw abortErr;
+  }
   const { endpoint, headers, body, apiKey } = buildProviderRequest(
     settings,
     system,

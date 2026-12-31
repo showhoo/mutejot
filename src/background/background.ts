@@ -11,7 +11,7 @@
  *   and live updates to open Popup / Sidebar / Hub views.
  */
 import { detectMeetingPlatform } from "../content/platform-adapters.js";
-import { CaptionMerger } from "../core/caption-merger.js";
+import { CaptionMerger, normalizeCaptionText } from "../core/caption-merger.js";
 import { sanitizeMeetingUrl } from "../shared/dom-safe.js";
 import { detectDefaultLanguage } from "../shared/i18n.js";
 import { extractMeetingRoute, loadLanguagePreference } from "../shared/platform.js";
@@ -528,6 +528,9 @@ async function handleQuickTag(
 async function handleAddManualUtterance(
   msg: Extract<RuntimeMessage, { type: "MUTEJOT_ADD_MANUAL_UTTERANCE" }>,
 ): Promise<RuntimeResponse> {
+  if (!normalizeCaptionText(msg.text)) {
+    return { ok: false, error: "Empty note text" };
+  }
   const state = await loadActiveState();
   let targetId = msg.meetingId || state.meetingId;
   let meeting = targetId ? await getMeeting(targetId) : null;
@@ -555,7 +558,19 @@ async function handleAddManualUtterance(
 
   const isLiveMeeting = state.meetingId === meeting.id;
   const merger = await ensureMergerForMeeting(meeting.id, meeting.startedAt, isLiveMeeting);
-  const added = merger.appendManual(msg.speaker || "You", msg.text, msg.tag || "none", Date.now());
+  let relativeSecOverride: number | undefined;
+  if (!isLiveMeeting && meeting.status === "ended") {
+    const existing = merger.getUtterances();
+    const lastSec = existing.reduce((m, u) => Math.max(m, u.relativeSec), 0);
+    relativeSecOverride = existing.length === 0 ? 0 : lastSec + 10;
+  }
+  const added = merger.appendManual(
+    msg.speaker || "You",
+    msg.text,
+    msg.tag || "none",
+    Date.now(),
+    relativeSecOverride,
+  );
   if (!added) {
     return { ok: false, error: "Empty note text" };
   }
@@ -621,7 +636,7 @@ ext?.runtime?.onMessage?.addListener?.(
           case "MUTEJOT_CAPTION_STATUS": {
             const res = await serializeTask(async () => {
               const st = await loadActiveState();
-              if (st.tabId === senderTabId || st.tabId === null) {
+              if (st.status !== "idle" && (st.tabId === senderTabId || st.tabId === null)) {
                 const next = { ...st, captionsDetected: message.containerFound };
                 await saveActiveState(next);
                 broadcastUpdate("state", next.meetingId ?? undefined);

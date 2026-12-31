@@ -320,7 +320,7 @@ function initCaptionObserver(): void {
             if (disposed) return;
             if (res?.state) {
               syncFromState(res.state);
-            } else if (res) {
+            } else if (res?.ok) {
               paused = !paused;
               renderPill();
             }

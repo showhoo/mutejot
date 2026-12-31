@@ -84,6 +84,8 @@ export interface ExtractedActionItem {
   text: string;
   deadline: string | null;
   relativeSec: number;
+  /** True when explicitly tagged by the user as `action` (prioritized under section caps). */
+  explicit?: boolean;
 }
 
 export interface OfflineAnalysis {
@@ -230,6 +232,7 @@ export function analyzeMeetingOffline(utterances: readonly UtteranceRecord[]): O
         text: u.text,
         deadline: detectDeadline(u.text),
         relativeSec: u.relativeSec,
+        ...(u.tag === "action" ? { explicit: true } : {}),
       });
     }
     if (isQuestionUtterance(u)) {
@@ -281,14 +284,31 @@ const MAX_SUMMARY_ITEMS_PER_SECTION = 40;
 
 function capSummaryItems<T>(
   items: readonly T[],
+  isExplicit?: (item: T) => boolean,
   maxItems = MAX_SUMMARY_ITEMS_PER_SECTION,
 ): { shown: T[]; omitted: number } {
   if (items.length <= maxItems) {
     return { shown: items.slice(), omitted: 0 };
   }
+  if (!isExplicit) {
+    return {
+      shown: items.slice(0, maxItems),
+      omitted: items.length - maxItems,
+    };
+  }
+  const explicitItems: T[] = [];
+  const heuristicItems: T[] = [];
+  for (const item of items) {
+    if (isExplicit(item)) explicitItems.push(item);
+    else heuristicItems.push(item);
+  }
+  const shown =
+    explicitItems.length >= maxItems
+      ? explicitItems.slice(0, maxItems)
+      : [...explicitItems, ...heuristicItems.slice(0, maxItems - explicitItems.length)];
   return {
-    shown: items.slice(0, maxItems),
-    omitted: items.length - maxItems,
+    shown,
+    omitted: items.length - shown.length,
   };
 }
 
@@ -298,31 +318,21 @@ function formatOverflowBullet(omitted: number, isZh: boolean): string {
     : `- *… and ${omitted} more items (filter by tag in the full transcript to view all)*`;
 }
 
-/**
- * Generates a structured Markdown meeting summary 100% offline with zero network calls or API keys.
- */
-export function generateOfflineSummary(
+function renderOfflineSummaryWithAnalysis(
   meeting: MeetingRecord,
   utterances: readonly UtteranceRecord[],
-  templateId: SummaryTemplateId = "executive",
-  lang: UiLanguage = meeting.language,
+  templateId: Exclude<SummaryTemplateId, "bilingual">,
+  lang: UiLanguage,
+  analysis: OfflineAnalysis,
+  safeTitle: string,
+  dateStr: string,
+  durationLabel: string,
 ): string {
   const isZh = lang === "zh-CN";
-  const safeTitle = String(meeting.title || "Meeting Notes").replace(/[\r\n]+/g, " ").trim() || "Meeting Notes";
-  const analysis = analyzeMeetingOffline(utterances);
-  const dateStr = formatIsoDate(meeting.startedAt);
-  const maxRelSec = utterances.reduce(
-    (m, u) => (Number.isFinite(u.relativeSec) ? Math.max(m, u.relativeSec) : m),
-    0,
-  );
-  const durationLabel = formatDuration(meeting.startedAt, meeting.endedAt, maxRelSec);
   const platformLabel = getPlatformLabel(meeting.platform, lang);
-
-  if (utterances.length === 0) {
-    return isZh
-      ? `# ${safeTitle}\n\n> 暂无字幕内容。请在会议中开启 CC 字幕，或手动添加笔记后再生成纪要。`
-      : `# ${safeTitle}\n\n> No transcript lines yet. Turn on CC captions during your call or add manual notes to generate a summary.`;
-  }
+  const isExplicitDecision = (u: UtteranceRecord) => u.tag === "decision";
+  const isExplicitAction = (a: ExtractedActionItem) => Boolean(a.explicit);
+  const isExplicitQuestion = (u: UtteranceRecord) => u.tag === "question";
 
   // Follow-up email template
   if (templateId === "followup-email") {
@@ -336,7 +346,7 @@ export function generateOfflineSummary(
       );
       if (analysis.decisions.length > 0) {
         lines.push("## 已确认决策");
-        const { shown, omitted } = capSummaryItems(analysis.decisions);
+        const { shown, omitted } = capSummaryItems(analysis.decisions, isExplicitDecision);
         for (const d of shown) {
           lines.push(`- **${d.speaker}** (${formatRelativeTime(d.relativeSec)}): ${d.text}`);
         }
@@ -345,7 +355,7 @@ export function generateOfflineSummary(
       }
       lines.push("## 下一步行动项");
       if (analysis.actions.length > 0) {
-        const { shown, omitted } = capSummaryItems(analysis.actions);
+        const { shown, omitted } = capSummaryItems(analysis.actions, isExplicitAction);
         for (const a of shown) {
           const due = a.deadline ? ` *(时间：${a.deadline})*` : "";
           lines.push(`- [ ] **${a.speaker}**: ${a.text}${due}`);
@@ -357,7 +367,7 @@ export function generateOfflineSummary(
       lines.push("");
       if (analysis.questions.length > 0) {
         lines.push("## 待确认问题");
-        const { shown, omitted } = capSummaryItems(analysis.questions);
+        const { shown, omitted } = capSummaryItems(analysis.questions, isExplicitQuestion);
         for (const q of shown) {
           lines.push(`- **${q.speaker}**: ${q.text}`);
         }
@@ -374,7 +384,7 @@ export function generateOfflineSummary(
       );
       if (analysis.decisions.length > 0) {
         lines.push("## Key Decisions");
-        const { shown, omitted } = capSummaryItems(analysis.decisions);
+        const { shown, omitted } = capSummaryItems(analysis.decisions, isExplicitDecision);
         for (const d of shown) {
           lines.push(`- **${d.speaker}** (${formatRelativeTime(d.relativeSec)}): ${d.text}`);
         }
@@ -383,7 +393,7 @@ export function generateOfflineSummary(
       }
       lines.push("## Action Items");
       if (analysis.actions.length > 0) {
-        const { shown, omitted } = capSummaryItems(analysis.actions);
+        const { shown, omitted } = capSummaryItems(analysis.actions, isExplicitAction);
         for (const a of shown) {
           const due = a.deadline ? ` *(Due: ${a.deadline})*` : "";
           lines.push(`- [ ] **${a.speaker}**: ${a.text}${due}`);
@@ -395,7 +405,7 @@ export function generateOfflineSummary(
       lines.push("");
       if (analysis.questions.length > 0) {
         lines.push("## Open Questions");
-        const { shown, omitted } = capSummaryItems(analysis.questions);
+        const { shown, omitted } = capSummaryItems(analysis.questions, isExplicitQuestion);
         for (const q of shown) {
           lines.push(`- **${q.speaker}**: ${q.text}`);
         }
@@ -405,13 +415,6 @@ export function generateOfflineSummary(
       lines.push("Please reply if anything needs adjustment.", "", "Best regards,");
     }
     return lines.join("\n").trim();
-  }
-
-  // Bilingual template outputs concise EN + ZH sections
-  if (templateId === "bilingual") {
-    const enPart = generateOfflineSummary(meeting, utterances, "executive", "en");
-    const zhPart = generateOfflineSummary(meeting, utterances, "executive", "zh-CN");
-    return `${enPart}\n\n---\n\n${zhPart}`;
   }
 
   // Standard structured templates (`executive`, `actions`, `sales-discovery`, `eng-standup`)
@@ -439,7 +442,7 @@ export function generateOfflineSummary(
   const renderActionsSection = () => {
     lines.push(isZh ? "## 行动项与待办清单" : "## Action Items & Owners", "");
     if (analysis.actions.length > 0) {
-      const { shown, omitted } = capSummaryItems(analysis.actions);
+      const { shown, omitted } = capSummaryItems(analysis.actions, isExplicitAction);
       for (const a of shown) {
         const due = a.deadline ? (isZh ? ` — *截止：${a.deadline}*` : ` — *Due: ${a.deadline}*`) : "";
         lines.push(`- [ ] **${a.speaker}** \`${formatRelativeTime(a.relativeSec)}\`: ${a.text}${due}`);
@@ -466,7 +469,7 @@ export function generateOfflineSummary(
           : "## Key Decisions";
     lines.push(title, "");
     if (analysis.decisions.length > 0) {
-      const { shown, omitted } = capSummaryItems(analysis.decisions);
+      const { shown, omitted } = capSummaryItems(analysis.decisions, isExplicitDecision);
       for (const d of shown) {
         lines.push(`- **${d.speaker}** \`${formatRelativeTime(d.relativeSec)}\`: ${d.text}`);
       }
@@ -514,7 +517,7 @@ export function generateOfflineSummary(
           : "## Open Questions";
     lines.push(title, "");
     if (analysis.questions.length > 0) {
-      const { shown, omitted } = capSummaryItems(analysis.questions);
+      const { shown, omitted } = capSummaryItems(analysis.questions, isExplicitQuestion);
       for (const q of shown) {
         lines.push(`- **${q.speaker}** \`${formatRelativeTime(q.relativeSec)}\`: ${q.text}`);
       }
@@ -538,6 +541,69 @@ export function generateOfflineSummary(
 
   lines.push(...buildSpeakerShareMarkdown(analysis.speakerStats, isZh));
   return lines.join("\n").trim();
+}
+
+/**
+ * Generates a structured Markdown meeting summary 100% offline with zero network calls or API keys.
+ */
+export function generateOfflineSummary(
+  meeting: MeetingRecord,
+  utterances: readonly UtteranceRecord[],
+  templateId: SummaryTemplateId = "executive",
+  lang: UiLanguage = meeting.language,
+): string {
+  const isZh = lang === "zh-CN";
+  const safeTitle = String(meeting.title || "Meeting Notes").replace(/[\r\n]+/g, " ").trim() || "Meeting Notes";
+
+  if (utterances.length === 0) {
+    return isZh
+      ? `# ${safeTitle}\n\n> 暂无字幕内容。请在会议中开启 CC 字幕，或手动添加笔记后再生成纪要。`
+      : `# ${safeTitle}\n\n> No transcript lines yet. Turn on CC captions during your call or add manual notes to generate a summary.`;
+  }
+
+  const analysis = analyzeMeetingOffline(utterances);
+  const dateStr = formatIsoDate(meeting.startedAt);
+  const maxRelSec = utterances.reduce(
+    (m, u) => (Number.isFinite(u.relativeSec) ? Math.max(m, u.relativeSec) : m),
+    0,
+  );
+  const durationLabel = formatDuration(meeting.startedAt, meeting.endedAt, maxRelSec);
+
+  // Bilingual template reuses the single offline analysis for both EN and ZH sections
+  if (templateId === "bilingual") {
+    const enPart = renderOfflineSummaryWithAnalysis(
+      meeting,
+      utterances,
+      "executive",
+      "en",
+      analysis,
+      safeTitle,
+      dateStr,
+      durationLabel,
+    );
+    const zhPart = renderOfflineSummaryWithAnalysis(
+      meeting,
+      utterances,
+      "executive",
+      "zh-CN",
+      analysis,
+      safeTitle,
+      dateStr,
+      durationLabel,
+    );
+    return `${enPart}\n\n---\n\n${zhPart}`;
+  }
+
+  return renderOfflineSummaryWithAnalysis(
+    meeting,
+    utterances,
+    templateId,
+    lang,
+    analysis,
+    safeTitle,
+    dateStr,
+    durationLabel,
+  );
 }
 
 // ============================================================================

@@ -585,7 +585,15 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
           document.querySelector("#hub-transcript-list .utt-edit-box textarea")?.value ===
           "Morning everyone! Updated inline note check.";
         document.querySelector("#hub-transcript-list .utt-edit-actions .btn-primary").click();
-        await new Promise((r) => setTimeout(r, 120));
+        for (let i = 0; i < 40; i++) {
+          if (
+            document.querySelector("#hub-transcript-list .utterance-text")?.textContent ===
+            "Morning everyone! Updated inline note check."
+          ) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 50));
+        }
         const editedLineText = document.querySelector("#hub-transcript-list .utterance-text")?.textContent;
 
         // Batch rename Maya Lin (PM) -> Maya Lin (VP)
@@ -596,7 +604,12 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
         renameInput.value = "Maya Lin (VP)";
         renameInput.dispatchEvent(new Event("input", { bubbles: true }));
         document.getElementById("dlg-rename-save").click();
-        await new Promise((r) => setTimeout(r, 150));
+        for (let i = 0; i < 40; i++) {
+          const renamedNow = [...document.querySelectorAll("#hub-transcript-list .speaker-name-btn")]
+            .filter((b) => b.textContent === "Maya Lin (VP)").length;
+          if (renamedNow >= 2) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
         const renamedSpeakersCount = [...document.querySelectorAll("#hub-transcript-list .speaker-name-btn")]
           .filter((b) => b.textContent === "Maya Lin (VP)").length;
 
@@ -604,7 +617,12 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
         const countBeforeDelete = document.querySelectorAll("#hub-transcript-list .utterance-card").length;
         const delBtns = document.querySelectorAll('#hub-transcript-list button[data-action="delete"]');
         delBtns[delBtns.length - 1].click();
-        await new Promise((r) => setTimeout(r, 150));
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelectorAll("#hub-transcript-list .utterance-card").length === countBeforeDelete - 1) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 50));
+        }
         const countAfterDelete = document.querySelectorAll("#hub-transcript-list .utterance-card").length;
 
         // Switch from Demo (startedAt = now-14m, index 1) to Manual Note (newest, index 0) and back to Demo -> persisted summary reloads!
@@ -670,6 +688,76 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
         document.getElementById("hub-note-submit").click();
         const noteErrorDisplay = getComputedStyle(document.getElementById("hub-note-error")).display;
 
+        // 5. Windowing regression check: seed a 260-line meeting into IndexedDB, verify initial 200-card page,
+        //    then add a manual note via #hub-note-form and verify the newly appended line #261 is immediately visible!
+        const seedId = "mtg_e2e_window_260";
+        const seedStart = Date.now() + 60_000;
+        await new Promise((resolve, reject) => {
+          const openReq = indexedDB.open("mutejot_db", 1);
+          openReq.onerror = () => reject(openReq.error);
+          openReq.onsuccess = () => {
+            const db = openReq.result;
+            const tx = db.transaction(["meetings", "utterances"], "readwrite");
+            tx.oncomplete = () => { db.close(); resolve(); };
+            tx.onerror = () => { db.close(); reject(tx.error); };
+            tx.objectStore("meetings").put({
+              id: seedId,
+              title: "Windowing 260-Line E2E",
+              platform: "google-meet",
+              url: "",
+              startedAt: seedStart,
+              endedAt: seedStart + 520_000,
+              language: "en",
+              participants: ["Alice", "Bob"],
+              utteranceCount: 260,
+              wordCount: 1560,
+              tags: [],
+              status: "ended"
+            });
+            const uStore = tx.objectStore("utterances");
+            for (let i = 0; i < 260; i++) {
+              uStore.put({
+                id: "utt_w260_" + i,
+                meetingId: seedId,
+                speaker: i % 2 === 0 ? "Alice" : "Bob",
+                text: "Windowed line number " + i + " for scroll verification.",
+                timestampMs: seedStart + i * 2000,
+                relativeSec: i * 2,
+                tag: i === 255 ? "action" : "none",
+                pinned: false
+              });
+            }
+          };
+        });
+        for (const fn of window.__mjBroadcastListeners || []) {
+          fn({ type: "MUTEJOT_BROADCAST_UPDATE", reason: "state" });
+        }
+        for (let i = 0; i < 40; i++) {
+          const firstBtn = document.querySelector("#hub-meeting-list .meeting-item");
+          if (firstBtn && firstBtn.textContent.includes("Windowing 260-Line E2E")) {
+            firstBtn.click();
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelector('#hub-transcript-list button[data-action="load-more"]')) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        const hubWindowInitialCards = document.querySelectorAll("#hub-transcript-list .utterance-card").length;
+        const hubLoadMoreInitial = Boolean(document.querySelector('#hub-transcript-list button[data-action="load-more"]'));
+
+        noteText.value = "Manual note #261 must be revealed";
+        noteText.dispatchEvent(new Event("input", { bubbles: true }));
+        document.getElementById("hub-note-submit").click();
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelectorAll("#hub-transcript-list .utterance-card").length === 261) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        const hubCardsAfterManualNote = document.querySelectorAll("#hub-transcript-list .utterance-card").length;
+        const hubLastCardText =
+          document.querySelector("#hub-transcript-list .utterance-card:last-of-type .utterance-text")?.textContent || "";
+
         return {
           emptyUttSearchDisabled,
           emptySumModeDisabled,
@@ -709,7 +797,11 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
           describedByAfterSubmit,
           clearKeyToastStillHidden,
           cancelBtnDisplay,
-          noteErrorDisplay
+          noteErrorDisplay,
+          hubWindowInitialCards,
+          hubLoadMoreInitial,
+          hubCardsAfterManualNote,
+          hubLastCardText
         };
       })()`,
       true,
@@ -755,6 +847,10 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
     assert.equal(hubCheck.clearKeyToastStillHidden, true);
     assert.equal(hubCheck.cancelBtnDisplay, "none");
     assert.notEqual(hubCheck.noteErrorDisplay, "none");
+    assert.equal(hubCheck.hubWindowInitialCards, 200);
+    assert.equal(hubCheck.hubLoadMoreInitial, true);
+    assert.equal(hubCheck.hubCardsAfterManualNote, 261);
+    assert.equal(hubCheck.hubLastCardText, "Manual note #261 must be revealed");
 
     // ------------------------------------------------------------------------
     // PART B2: Popup Idle State & Sidebar Language-Synced Summary Drawer + Filter Clear
@@ -802,6 +898,18 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
     }
     const sidebarCheck = await cdp.evaluate<any>(
       `(async () => {
+        // 261-line seeded meeting is newest in IndexedDB -> Sidebar renders initial 150-line window + load-earlier
+        const sbInitialCards = document.querySelectorAll("#sb-transcript .utterance-card").length;
+        const loadEarlierBtn = document.querySelector('#sb-transcript button[data-action="load-earlier"]');
+        const sbHasLoadEarlier = Boolean(loadEarlierBtn);
+        const sbTranscript = document.getElementById("sb-transcript");
+        sbTranscript.scrollTop = 0;
+        const sbHeightBefore = sbTranscript.scrollHeight;
+        if (loadEarlierBtn) loadEarlierBtn.click();
+        const sbCardsAfterEarlier = document.querySelectorAll("#sb-transcript .utterance-card").length;
+        const sbHeightAfter = sbTranscript.scrollHeight;
+        const sbScrollTopAfterEarlier = sbTranscript.scrollTop;
+
         document.getElementById("sb-btn-summary").click();
         await new Promise((r) => setTimeout(r, 80));
         const enSummaryText = document.getElementById("sb-summary-body").textContent || "";
@@ -811,7 +919,7 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
         await new Promise((r) => setTimeout(r, 80));
         const zhSummaryText = document.getElementById("sb-summary-body").textContent || "";
 
-        // Search zero-match -> shows Clear filters CTA -> click restores lines
+        // Search zero-match -> shows Clear filters CTA -> click restores lines (window reset to 150)
         const sbSearch = document.getElementById("sb-search");
         sbSearch.value = "zzz_missing_term";
         sbSearch.dispatchEvent(new Event("input", { bubbles: true }));
@@ -819,14 +927,33 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
         document.getElementById("sb-btn-clear-filters").click();
         const restoredCount = document.querySelectorAll("#sb-transcript .utterance-card").length;
 
-        return { enSummaryText, zhSummaryText, hasSbClearBtn, restoredCount };
+        return {
+          sbInitialCards,
+          sbHasLoadEarlier,
+          sbCardsAfterEarlier,
+          sbHeightBefore,
+          sbHeightAfter,
+          sbScrollTopAfterEarlier,
+          enSummaryText,
+          zhSummaryText,
+          hasSbClearBtn,
+          restoredCount
+        };
       })()`,
       true,
+    );
+    assert.equal(sidebarCheck.sbInitialCards, 150);
+    assert.equal(sidebarCheck.sbHasLoadEarlier, true);
+    assert.equal(sidebarCheck.sbCardsAfterEarlier, 261);
+    assert.ok(sidebarCheck.sbHeightAfter > sidebarCheck.sbHeightBefore);
+    assert.ok(
+      sidebarCheck.sbScrollTopAfterEarlier > 100,
+      `Expected Sidebar load-earlier to preserve scroll anchor (scrollTop=${sidebarCheck.sbScrollTopAfterEarlier}, delta=${sidebarCheck.sbHeightAfter - sidebarCheck.sbHeightBefore})`,
     );
     assert.match(sidebarCheck.enSummaryText, /100% Offline Summary/);
     assert.match(sidebarCheck.zhSummaryText, /100% 本地离线纪要/);
     assert.equal(sidebarCheck.hasSbClearBtn, true);
-    assert.ok(sidebarCheck.restoredCount >= 1);
+    assert.equal(sidebarCheck.restoredCount, 150);
 
     // ------------------------------------------------------------------------
     // PART C: Live Exported Interactive HTML (Zero XSS + Interactive Search/Speaker/Tag/Theme Filters)

@@ -110,6 +110,13 @@ function showToast(msg: string): void {
   }, 2200);
 }
 
+function cancelSidebarSearchDebounce(): void {
+  if (sidebarSearchDebounceTimer) {
+    clearTimeout(sidebarSearchDebounceTimer);
+    sidebarSearchDebounceTimer = null;
+  }
+}
+
 function renderTagFilters(): void {
   clearChildren(tagFiltersEl);
   const filters: Array<UtteranceTag | "all"> = ["all", "highlight", "action", "decision", "question"];
@@ -123,7 +130,9 @@ function renderTagFilters(): void {
       aria: { pressed: selectedTagFilter === f },
       on: {
         click: () => {
+          cancelSidebarSearchDebounce();
           selectedTagFilter = f;
+          sidebarVisibleWindow = SIDEBAR_TRANSCRIPT_WINDOW;
           render();
         },
       },
@@ -158,10 +167,7 @@ function hasActiveFilters(): boolean {
 }
 
 function clearAllFilters(): void {
-  if (sidebarSearchDebounceTimer) {
-    clearTimeout(sidebarSearchDebounceTimer);
-    sidebarSearchDebounceTimer = null;
-  }
+  cancelSidebarSearchDebounce();
   searchQuery = "";
   selectedTagFilter = "all";
   sidebarVisibleWindow = SIDEBAR_TRANSCRIPT_WINDOW;
@@ -176,10 +182,18 @@ function renderOpenSummaryIfVisible(): void {
   summaryBody.appendChild(renderMarkdownToFragment(latestSummaryMd));
 }
 
-function renderTranscript(autoScrollIfAtBottom = false): void {
+function renderTranscript(
+  options: boolean | { autoScrollIfAtBottom?: boolean; forceScrollToBottom?: boolean; preserveBottomAnchor?: boolean } = false,
+): void {
+  cancelSidebarSearchDebounce();
+  const opts =
+    typeof options === "boolean"
+      ? { autoScrollIfAtBottom: options }
+      : options;
   const prevScrollTop = transcriptEl.scrollTop;
+  const prevScrollHeight = transcriptEl.scrollHeight;
   const wasNearBottom =
-    transcriptEl.scrollHeight - transcriptEl.scrollTop - transcriptEl.clientHeight < 48;
+    prevScrollHeight - prevScrollTop - transcriptEl.clientHeight < 48;
 
   clearChildren(transcriptEl);
   const visible = filterUtterances(utterances, {
@@ -238,7 +252,7 @@ function renderTranscript(autoScrollIfAtBottom = false): void {
           on: {
             click: () => {
               sidebarVisibleWindow += SIDEBAR_TRANSCRIPT_WINDOW;
-              renderTranscript(false);
+              renderTranscript({ preserveBottomAnchor: true });
             },
           },
         }),
@@ -295,8 +309,11 @@ function renderTranscript(autoScrollIfAtBottom = false): void {
   }
   transcriptEl.appendChild(frag);
 
-  if (autoScrollIfAtBottom && wasNearBottom) {
+  if (opts.forceScrollToBottom || (opts.autoScrollIfAtBottom && wasNearBottom)) {
     transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  } else if (opts.preserveBottomAnchor) {
+    const heightDelta = transcriptEl.scrollHeight - prevScrollHeight;
+    transcriptEl.scrollTop = Math.max(0, prevScrollTop + heightDelta);
   } else {
     transcriptEl.scrollTop = prevScrollTop;
   }
@@ -317,7 +334,9 @@ function localizeNoteTagSelect(): void {
   }
 }
 
-function render(autoScrollIfAtBottom = false): void {
+function render(
+  transcriptOpts: boolean | { autoScrollIfAtBottom?: boolean; forceScrollToBottom?: boolean } = false,
+): void {
   applyDocumentLanguage(currentLang, t(currentLang, "pageTitleSidebar"));
   titleEl.textContent = t(currentLang, "brandName");
   subtitleEl.textContent = currentMeeting?.title || t(currentLang, "brandSub");
@@ -353,7 +372,7 @@ function render(autoScrollIfAtBottom = false): void {
         ? t(currentLang, "statusPaused")
         : t(currentLang, "statusIdle");
 
-  btnPause.disabled = activeState.status === "idle";
+  btnPause.disabled = activeState.status === "idle" || isTogglingCapture;
   btnPause.setAttribute("aria-pressed", String(activeState.status === "paused"));
   btnPause.textContent =
     activeState.status === "paused" ? `▶ ${t(currentLang, "resume")}` : `⏸ ${t(currentLang, "pause")}`;
@@ -367,12 +386,15 @@ function render(autoScrollIfAtBottom = false): void {
   if (showNudge) ccNudge.textContent = t(currentLang, "captionsOffHint");
 
   renderTagFilters();
-  renderTranscript(autoScrollIfAtBottom);
+  renderTranscript(transcriptOpts);
   renderOpenSummaryIfVisible();
 }
 
-async function refresh(autoScrollIfAtBottom = false): Promise<void> {
+async function refresh(
+  options: boolean | { autoScrollIfAtBottom?: boolean; forceScrollToBottom?: boolean } = false,
+): Promise<void> {
   const seq = ++refreshSeq;
+  const prevMeetingId = currentMeeting?.id ?? null;
   const stateRes = await sendRuntimeMessage({ type: "MUTEJOT_GET_ACTIVE_STATE" });
   if (seq !== refreshSeq) return;
   if (stateRes.state) activeState = stateRes.state;
@@ -388,6 +410,9 @@ async function refresh(autoScrollIfAtBottom = false): Promise<void> {
     resolvedMeeting = all[0] ?? null;
   }
 
+  const nextMeetingId = resolvedMeeting?.id ?? null;
+  const switchedMeeting = nextMeetingId !== prevMeetingId;
+
   if (resolvedMeeting) {
     const nextUtterances = await listUtterancesByMeeting(resolvedMeeting.id).catch(() => []);
     if (seq !== refreshSeq) return;
@@ -399,7 +424,16 @@ async function refresh(autoScrollIfAtBottom = false): Promise<void> {
     summaryDrawer.hidden = true;
   }
 
-  render(autoScrollIfAtBottom);
+  if (switchedMeeting) {
+    cancelSidebarSearchDebounce();
+    sidebarVisibleWindow = SIDEBAR_TRANSCRIPT_WINDOW;
+  }
+
+  const renderOpts =
+    typeof options === "boolean"
+      ? { autoScrollIfAtBottom: options, forceScrollToBottom: switchedMeeting }
+      : { ...options, forceScrollToBottom: options.forceScrollToBottom || switchedMeeting };
+  render(renderOpts);
 }
 
 // Event Listeners
@@ -460,16 +494,20 @@ btnClearFilters.addEventListener("click", clearAllFilters);
 searchInput.addEventListener("input", () => {
   searchQuery = searchInput.value;
   sidebarVisibleWindow = SIDEBAR_TRANSCRIPT_WINDOW;
-  if (sidebarSearchDebounceTimer) {
-    clearTimeout(sidebarSearchDebounceTimer);
-    sidebarSearchDebounceTimer = null;
-  }
+  cancelSidebarSearchDebounce();
   if (utterances.length > 500) {
     sidebarSearchDebounceTimer = setTimeout(() => {
       sidebarSearchDebounceTimer = null;
       renderTranscript();
     }, 60);
   } else {
+    renderTranscript();
+  }
+});
+
+searchInput.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && !ev.isComposing && sidebarSearchDebounceTimer) {
+    searchQuery = searchInput.value;
     renderTranscript();
   }
 });
@@ -507,7 +545,7 @@ noteForm.addEventListener("submit", async (ev) => {
       noteForm.reset();
       resetFormValidationState(noteForm);
       showToast(t(currentLang, "savedToast"));
-      await refresh(true);
+      await refresh({ forceScrollToBottom: true });
     } else if (res.error) {
       showToast(res.error);
     }

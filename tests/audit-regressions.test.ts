@@ -1508,3 +1508,110 @@ test("Audit Round-2: Case-insensitive speaker merge, ended-meeting manual relati
   assert.match(hubSrc, /titleBoundMeetingId !== targetBundle\.meeting\.id/);
   assert.match(hubSrc, /function canReuseSavedByokKey\(/);
 });
+
+test("Final Sign-Off Regression: offline summary prioritizes explicit user tags under 40-item cap & single-pass bilingual", () => {
+  const now = 1_760_000_000_000;
+  const utterances: UtteranceRecord[] = [];
+
+  // 60 heuristic auto-detected lines (tag: "none") BEFORE the user's manually tagged wrap-up items
+  for (let i = 0; i < 60; i++) {
+    utterances.push({
+      id: `utt_auto_${i}`,
+      meetingId: "mtg_cap_prio",
+      speaker: i % 2 === 0 ? "Alice" : "Bob",
+      text: `Auto line ${i}: We decided step ${i}. I will update doc ${i} tomorrow. Should we check ${i}?`,
+      timestampMs: now + i * 2000,
+      relativeSec: i * 2,
+      tag: "none",
+      pinned: false,
+    });
+  }
+
+  // Late manually user-tagged lines (beyond index 40!) MUST NOT be dropped behind heuristic matches
+  utterances.push(
+    {
+      id: "utt_user_decision",
+      meetingId: "mtg_cap_prio",
+      speaker: "Carol",
+      text: "CRITICAL_USER_DECISION: Freeze release branch at 18:00 UTC.",
+      timestampMs: now + 500_000,
+      relativeSec: 500,
+      tag: "decision",
+      pinned: false,
+    },
+    {
+      id: "utt_user_action",
+      meetingId: "mtg_cap_prio",
+      speaker: "Dave",
+      text: "CRITICAL_USER_ACTION: Sign final checksums before Friday.",
+      timestampMs: now + 502_000,
+      relativeSec: 502,
+      tag: "action",
+      pinned: false,
+    },
+    {
+      id: "utt_user_question",
+      meetingId: "mtg_cap_prio",
+      speaker: "Eve",
+      text: "CRITICAL_USER_QUESTION: Confirm enterprise SSO rollout date.",
+      timestampMs: now + 504_000,
+      relativeSec: 504,
+      tag: "question",
+      pinned: false,
+    },
+  );
+
+  const meeting = {
+    id: "mtg_cap_prio",
+    title: "Long Review With Late User Tags",
+    platform: "google-meet" as const,
+    url: "",
+    startedAt: now,
+    endedAt: now + 600_000,
+    language: "en" as const,
+    participants: ["Alice", "Bob", "Carol", "Dave", "Eve"],
+    utteranceCount: utterances.length,
+    wordCount: 1200,
+    tags: [],
+    status: "ended" as const,
+  };
+
+  const execEn = generateOfflineSummary(meeting, utterances, "executive", "en");
+  assert.match(execEn, /CRITICAL_USER_DECISION/);
+  assert.match(execEn, /CRITICAL_USER_ACTION/);
+  assert.match(execEn, /CRITICAL_USER_QUESTION/);
+  assert.match(execEn, /and 21 more items/);
+
+  const emailZh = generateOfflineSummary(meeting, utterances, "followup-email", "zh-CN");
+  assert.match(emailZh, /CRITICAL_USER_DECISION/);
+  assert.match(emailZh, /CRITICAL_USER_ACTION/);
+  assert.match(emailZh, /CRITICAL_USER_QUESTION/);
+  assert.match(emailZh, /另有 21 条匹配项/);
+
+  const bilingual = generateOfflineSummary(meeting, utterances, "bilingual", "en");
+  assert.match(bilingual, /## Key Decisions[\s\S]*CRITICAL_USER_DECISION/);
+  assert.match(bilingual, /## 已定决策[\s\S]*CRITICAL_USER_DECISION/);
+  assert.match(bilingual, /## Action Items & Owners[\s\S]*CRITICAL_USER_ACTION/);
+  assert.match(bilingual, /## 行动项与待办清单[\s\S]*CRITICAL_USER_ACTION/);
+  assert.ok(bilingual.length < 40_000, `Bilingual capped summary too large: ${bilingual.length}`);
+
+  // Verify final sign-off structural invariants in hub, sidebar, background, and caption-observer
+  const hubSrc = fs.readFileSync(path.join(root, "src/ui/hub.ts"), "utf8");
+  assert.match(hubSrc, /revealUtteranceId/);
+  assert.match(hubSrc, /hubRevealedTailIds/);
+  assert.match(hubSrc, /function cancelUttSearchDebounce\(\): void/);
+  assert.match(hubSrc, /function cancelMeetingSearchDebounce\(\): void/);
+
+  const sbSrc = fs.readFileSync(path.join(root, "src/ui/sidebar.ts"), "utf8");
+  assert.match(sbSrc, /const switchedMeeting = nextMeetingId !== prevMeetingId;/);
+  assert.match(sbSrc, /preserveBottomAnchor/);
+  assert.match(sbSrc, /function cancelSidebarSearchDebounce\(\): void/);
+
+  const bgSrc = fs.readFileSync(path.join(root, "src/background/background.ts"), "utf8");
+  assert.equal(bgSrc.includes('endsWith("Call")'), false, "Must not overwrite custom titles ending in Call");
+  assert.match(bgSrc, /existing\.title === "Zoom Meeting"/);
+  assert.match(bgSrc, /if \(activeMerger === merger\) activeMerger = null;/);
+
+  const obsSrc = fs.readFileSync(path.join(root, "src/content/caption-observer.ts"), "utf8");
+  assert.match(obsSrc, /else if \(res\?\.ok\)/);
+});

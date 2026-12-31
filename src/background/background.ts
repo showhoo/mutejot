@@ -243,7 +243,11 @@ async function ensureLiveMeeting(
 
       if (!isDifferentRoom) {
         const merger = await ensureMergerForMeeting(existing.id, existing.startedAt);
-        if (title && title !== existing.title && existing.title.endsWith("Call")) {
+        const isGenericFallbackTitle =
+          existing.title === "Google Meet Call" ||
+          existing.title === "Microsoft Teams Call" ||
+          existing.title === "Zoom Meeting";
+        if (title && title !== existing.title && isGenericFallbackTitle) {
           existing.title = title;
           await putMeeting(existing);
         }
@@ -426,6 +430,8 @@ async function handleCaptionEvent(
     }
     return { ok: true, state: nextState };
   } catch (err) {
+    // Discard in-memory merger so unpersisted captions never diverge from IndexedDB
+    activeMerger = null;
     if (isQuotaExceededError(err)) {
       return { ok: false, error: "Local browser storage quota exceeded", state: current };
     }
@@ -519,7 +525,12 @@ async function handleQuickTag(
   if (!tagged) {
     return { ok: false, error: "No caption lines captured yet", state };
   }
-  await putUtterance(tagged);
+  try {
+    await putUtterance(tagged);
+  } catch (err) {
+    if (activeMerger === merger) activeMerger = null;
+    throw err;
+  }
   await syncHudTab(state.tabId, state, tag === "highlight" ? "⭐" : "✅");
   broadcastUpdate("tag", meeting.id);
   return { ok: true, data: tagged, state };
@@ -581,7 +592,12 @@ async function handleAddManualUtterance(
   meeting.participants = merger.getParticipants();
   meeting.utteranceCount = merger.getUtteranceCount();
   meeting.wordCount = merger.getTotalWordCount();
-  await putMeetingAndUtterance(meeting, added);
+  try {
+    await putMeetingAndUtterance(meeting, added);
+  } catch (err) {
+    if (activeMerger === merger) activeMerger = null;
+    throw err;
+  }
 
   if (state.meetingId === meeting.id) {
     const nextState: ActiveSessionState = {

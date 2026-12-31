@@ -118,8 +118,13 @@ let selectedBundle: MeetingBundle | null = null;
 let activeState: ActiveSessionState | null = null;
 
 const HUB_TRANSCRIPT_PAGE_SIZE = 200;
+const HUB_CONTIGUOUS_EXPAND_MAX = 1000;
 let hubVisibleLimit = HUB_TRANSCRIPT_PAGE_SIZE;
+let hubRevealedTailIds = new Set<string>();
+let lastRenderedMeetingId: string | null = null;
+let lastRenderedFilterKey = "";
 let uttSearchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let meetingSearchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let meetingSearchQuery = "";
 let platformFilter: MeetingPlatform | "all" = "all";
 let uttSearchQuery = "";
@@ -456,7 +461,22 @@ function renderLiveBadge(): void {
   }
 }
 
+function cancelMeetingSearchDebounce(): void {
+  if (meetingSearchDebounceTimer) {
+    clearTimeout(meetingSearchDebounceTimer);
+    meetingSearchDebounceTimer = null;
+  }
+}
+
+function cancelUttSearchDebounce(): void {
+  if (uttSearchDebounceTimer) {
+    clearTimeout(uttSearchDebounceTimer);
+    uttSearchDebounceTimer = null;
+  }
+}
+
 function clearMeetingFilters(): void {
+  cancelMeetingSearchDebounce();
   meetingSearchQuery = "";
   platformFilter = "all";
   meetingSearchInput.value = "";
@@ -465,14 +485,12 @@ function clearMeetingFilters(): void {
 }
 
 function clearTranscriptFilters(): void {
-  if (uttSearchDebounceTimer) {
-    clearTimeout(uttSearchDebounceTimer);
-    uttSearchDebounceTimer = null;
-  }
+  cancelUttSearchDebounce();
   uttSearchQuery = "";
   speakerFilter = "all";
   tagFilter = "all";
   hubVisibleLimit = HUB_TRANSCRIPT_PAGE_SIZE;
+  hubRevealedTailIds.clear();
   uttSearchInput.value = "";
   speakerFilterSelect.value = "all";
   tagFilterSelect.value = "all";
@@ -491,6 +509,7 @@ function flushPendingRefreshIfIdle(): void {
 }
 
 function renderMeetingList(): void {
+  cancelMeetingSearchDebounce();
   clearChildren(meetingListEl);
   const filtered = filterMeetings(meetings, {
     query: meetingSearchQuery,
@@ -525,6 +544,7 @@ function renderMeetingList(): void {
     return;
   }
 
+  const frag = document.createDocumentFragment();
   for (const m of filtered) {
     const dateStr = formatIsoDate(m.startedAt);
     const dur = formatDuration(m.startedAt, m.endedAt);
@@ -549,8 +569,9 @@ function renderMeetingList(): void {
         el("span", { text: `${m.utteranceCount} ${t(currentLang, "utterancesUnit")} · ${dur}` }),
       ),
     );
-    meetingListEl.appendChild(item);
+    frag.appendChild(item);
   }
+  meetingListEl.appendChild(frag);
 }
 
 async function copyUtteranceLine(u: UtteranceRecord): Promise<void> {
@@ -571,6 +592,7 @@ async function deleteUtteranceLine(u: UtteranceRecord): Promise<void> {
     if (selectedBundle && selectedBundle.meeting.id === targetId) {
       selectedBundle.utterances = nextUtterances;
       selectedBundle.meeting = nextMeeting;
+      hubRevealedTailIds.delete(u.id);
       if (editingUtteranceId === u.id) {
         editingUtteranceId = null;
       }
@@ -675,7 +697,8 @@ async function toggleUtteranceTag(u: UtteranceRecord, tag: Exclude<UtteranceTag,
   }
 }
 
-function renderSelectedMeeting(): void {
+function renderSelectedMeeting(options: { revealUtteranceId?: string } = {}): void {
+  cancelUttSearchDebounce();
   const hasBundle = Boolean(selectedBundle);
   titleInput.disabled = !hasBundle;
   btnDelete.disabled = !hasBundle || isDeletingMeeting;
@@ -697,12 +720,15 @@ function renderSelectedMeeting(): void {
   if (!selectedBundle) {
     titleInput.value = "";
     titleBoundMeetingId = null;
+    lastRenderedMeetingId = null;
+    lastRenderedFilterKey = "";
     filterStatusBar.hidden = true;
     summaryHeaderBar.hidden = true;
     clearChildren(meetingMetaEl);
     clearChildren(transcriptListEl);
     clearChildren(speakerStatsEl);
     clearChildren(summaryOutputEl);
+    transcriptListEl.scrollTop = 0;
     transcriptListEl.appendChild(
       el(
         "div",
@@ -784,6 +810,11 @@ function renderSelectedMeeting(): void {
   }
 
   // Transcript cards + Filter feedback
+  const filterKey = `${uttSearchQuery}\0${speakerFilter}\0${tagFilter}`;
+  const preserveScroll = lastRenderedMeetingId === meeting.id && lastRenderedFilterKey === filterKey;
+  const prevScrollTop = preserveScroll ? transcriptListEl.scrollTop : 0;
+  lastRenderedMeetingId = meeting.id;
+  lastRenderedFilterKey = filterKey;
   clearChildren(transcriptListEl);
   const visibleUtterances = filterUtterances(utterances, {
     query: uttSearchQuery,
@@ -799,6 +830,7 @@ function renderSelectedMeeting(): void {
       .replace("{total}", String(utterances.length));
   }
 
+  let revealedCardEl: HTMLElement | null = null;
   if (visibleUtterances.length === 0) {
     if (utterances.length > 0 && filtersOn) {
       transcriptListEl.appendChild(
@@ -824,18 +856,41 @@ function renderSelectedMeeting(): void {
       );
     }
   } else {
+    if (options.revealUtteranceId) {
+      const revealIdx = visibleUtterances.findIndex((item) => item.id === options.revealUtteranceId);
+      if (revealIdx >= hubVisibleLimit) {
+        if (revealIdx < HUB_CONTIGUOUS_EXPAND_MAX) {
+          hubVisibleLimit = revealIdx + 1;
+        } else {
+          hubRevealedTailIds.add(options.revealUtteranceId);
+        }
+      }
+    }
     if (editingUtteranceId) {
       const editIdx = visibleUtterances.findIndex((item) => item.id === editingUtteranceId);
       if (editIdx >= hubVisibleLimit) {
-        hubVisibleLimit = editIdx + 20;
+        if (editIdx < HUB_CONTIGUOUS_EXPAND_MAX) {
+          hubVisibleLimit = editIdx + 20;
+        } else {
+          hubRevealedTailIds.add(editingUtteranceId);
+        }
       }
     }
     const renderedSlice =
       visibleUtterances.length > hubVisibleLimit
         ? visibleUtterances.slice(0, hubVisibleLimit)
         : visibleUtterances;
-    const frag = document.createDocumentFragment();
-    for (const u of renderedSlice) {
+    const revealedTail: UtteranceRecord[] = [];
+    if (visibleUtterances.length > hubVisibleLimit && hubRevealedTailIds.size > 0) {
+      for (let idx = hubVisibleLimit; idx < visibleUtterances.length; idx++) {
+        const candidate = visibleUtterances[idx]!;
+        if (hubRevealedTailIds.has(candidate.id)) {
+          revealedTail.push(candidate);
+        }
+      }
+    }
+
+    const buildUtteranceCard = (u: UtteranceRecord): HTMLElement => {
       const tagSpecs: Array<{ tag: Exclude<UtteranceTag, "none">; icon: string }> = [
         { tag: "highlight", icon: "⭐" },
         { tag: "action", icon: "✅" },
@@ -988,9 +1043,17 @@ function renderSelectedMeeting(): void {
         ),
         bodyNode,
       );
-      frag.appendChild(card);
+      if (options.revealUtteranceId && u.id === options.revealUtteranceId) {
+        revealedCardEl = card;
+      }
+      return card;
+    };
+
+    const frag = document.createDocumentFragment();
+    for (const u of renderedSlice) {
+      frag.appendChild(buildUtteranceCard(u));
     }
-    const remaining = visibleUtterances.length - renderedSlice.length;
+    const remaining = visibleUtterances.length - renderedSlice.length - revealedTail.length;
     if (remaining > 0) {
       frag.appendChild(
         el(
@@ -1011,7 +1074,20 @@ function renderSelectedMeeting(): void {
         ),
       );
     }
+    for (const u of revealedTail) {
+      frag.appendChild(buildUtteranceCard(u));
+    }
     transcriptListEl.appendChild(frag);
+  }
+
+  if (revealedCardEl) {
+    if (typeof (revealedCardEl as HTMLElement).scrollIntoView === "function") {
+      (revealedCardEl as HTMLElement).scrollIntoView({ block: "nearest" });
+    } else {
+      transcriptListEl.scrollTop = transcriptListEl.scrollHeight;
+    }
+  } else {
+    transcriptListEl.scrollTop = prevScrollTop;
   }
 
   // Speaker share bars (with quick batch rename button per speaker)
@@ -1089,15 +1165,13 @@ async function selectMeeting(
   selectedMeetingId = meetingId;
 
   if (switchingMeeting || !options.preserveFilters) {
-    if (uttSearchDebounceTimer) {
-      clearTimeout(uttSearchDebounceTimer);
-      uttSearchDebounceTimer = null;
-    }
+    cancelUttSearchDebounce();
     editingUtteranceId = null;
     speakerFilter = "all";
     tagFilter = "all";
     uttSearchQuery = "";
     hubVisibleLimit = HUB_TRANSCRIPT_PAGE_SIZE;
+    hubRevealedTailIds.clear();
     uttSearchInput.value = "";
     tagFilterSelect.value = "all";
   }
@@ -1543,7 +1617,7 @@ noteForm.addEventListener("submit", async (ev) => {
     if (selectedBundle && selectedBundle.meeting.id === targetId) {
       selectedBundle.utterances = nextUtterances;
       selectedBundle.meeting = nextMeeting;
-      renderSelectedMeeting();
+      renderSelectedMeeting({ revealUtteranceId: utt.id });
     }
     renderMeetingList();
     showToast(t(currentLang, "savedToast"));
@@ -1565,10 +1639,26 @@ noteForm.addEventListener("submit", async (ev) => {
 // ============================================================================
 meetingSearchInput.addEventListener("input", () => {
   meetingSearchQuery = meetingSearchInput.value;
-  renderMeetingList();
+  cancelMeetingSearchDebounce();
+  if (meetings.length > 200) {
+    meetingSearchDebounceTimer = setTimeout(() => {
+      meetingSearchDebounceTimer = null;
+      renderMeetingList();
+    }, 60);
+  } else {
+    renderMeetingList();
+  }
+});
+
+meetingSearchInput.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && !ev.isComposing && meetingSearchDebounceTimer) {
+    meetingSearchQuery = meetingSearchInput.value;
+    renderMeetingList();
+  }
 });
 
 platformFilterSelect.addEventListener("change", () => {
+  cancelMeetingSearchDebounce();
   platformFilter = platformFilterSelect.value as MeetingPlatform | "all";
   renderMeetingList();
 });
@@ -1576,10 +1666,8 @@ platformFilterSelect.addEventListener("change", () => {
 uttSearchInput.addEventListener("input", () => {
   uttSearchQuery = uttSearchInput.value;
   hubVisibleLimit = HUB_TRANSCRIPT_PAGE_SIZE;
-  if (uttSearchDebounceTimer) {
-    clearTimeout(uttSearchDebounceTimer);
-    uttSearchDebounceTimer = null;
-  }
+  hubRevealedTailIds.clear();
+  cancelUttSearchDebounce();
   const totalCount = selectedBundle?.utterances.length ?? 0;
   if (totalCount > 500) {
     uttSearchDebounceTimer = setTimeout(() => {
@@ -1591,15 +1679,26 @@ uttSearchInput.addEventListener("input", () => {
   }
 });
 
+uttSearchInput.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && !ev.isComposing && uttSearchDebounceTimer) {
+    uttSearchQuery = uttSearchInput.value;
+    renderSelectedMeeting();
+  }
+});
+
 speakerFilterSelect.addEventListener("change", () => {
+  cancelUttSearchDebounce();
   speakerFilter = speakerFilterSelect.value;
   hubVisibleLimit = HUB_TRANSCRIPT_PAGE_SIZE;
+  hubRevealedTailIds.clear();
   renderSelectedMeeting();
 });
 
 tagFilterSelect.addEventListener("change", () => {
+  cancelUttSearchDebounce();
   tagFilter = tagFilterSelect.value as UtteranceTag | "all";
   hubVisibleLimit = HUB_TRANSCRIPT_PAGE_SIZE;
+  hubRevealedTailIds.clear();
   renderSelectedMeeting();
 });
 

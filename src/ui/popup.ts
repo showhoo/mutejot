@@ -160,12 +160,13 @@ function render(): void {
   btnAction.hidden = !hasSession;
   btnQuickDemo.hidden = hasSession;
 
-  btnToggle.disabled = !hasSession;
+  btnToggle.disabled = !hasSession || isTogglingCapture;
   btnToggle.setAttribute("aria-pressed", String(activeState.status === "paused"));
   btnToggle.textContent =
     activeState.status === "paused" ? `▶ ${t(currentLang, "resume")}` : `⏸ ${t(currentLang, "pause")}`;
   btnHighlight.disabled = !activeState.meetingId;
   btnAction.disabled = !activeState.meetingId;
+  btnQuickDemo.disabled = isLoadingDemo;
   btnQuickDemo.textContent =
     recentMeetings.length === 0 ? t(currentLang, "popupQuickDemo") : t(currentLang, "openHub");
 

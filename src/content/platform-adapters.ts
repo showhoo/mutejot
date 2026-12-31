@@ -19,10 +19,23 @@ import type {
 /** Minimal DOM-like interface so adapters work seamlessly with real DOM and lightweight test mocks. */
 export interface QueryableNode {
   textContent: string | null;
+  tagName?: string;
   querySelector(selector: string): QueryableNode | null;
   querySelectorAll(selector: string): ArrayLike<QueryableNode>;
   getAttribute?(name: string): string | null;
   contains?(other: never): boolean;
+  matches?(selector: string): boolean;
+  parentElement?: QueryableNode | null;
+  lastElementChild?: QueryableNode | null;
+  children?: ArrayLike<QueryableNode>;
+  contentDocument?: DocumentLike | null;
+}
+
+const SYSTEM_CAPTION_STATUS_RE =
+  /^(?:.*?\bturned (?:on|off) live transcription\b.*|live transcription (?:is )?(?:on|off|enabled|disabled)\.?|closed captions? (?:are |is )?(?:on|off|enabled|disabled)\.?|.*(?:已开启|已关闭)(?:实时)?字幕.*|(?:实时)?字幕已(?:开启|关闭)[。.]?)$/i;
+
+function isSystemCaptionStatus(text: string): boolean {
+  return SYSTEM_CAPTION_STATUS_RE.test(text.trim());
 }
 
 function nodeContains(
@@ -51,7 +64,13 @@ export function detectMeetingPlatform(rawUrl: string): MeetingPlatform | null {
   }
   const host = parsed.hostname.toLowerCase();
   if (host === "meet.google.com") return "google-meet";
-  if (host === "teams.microsoft.com" || host === "teams.live.com") return "microsoft-teams";
+  if (
+    host === "teams.microsoft.com" ||
+    host === "teams.cloud.microsoft" ||
+    host === "teams.live.com"
+  ) {
+    return "microsoft-teams";
+  }
   if (host === "app.zoom.us" || host === "zoom.us" || host.endsWith(".zoom.us")) {
     return "zoom-web";
   }
@@ -64,6 +83,25 @@ export function extractMeetingTitle(platform: MeetingPlatform, doc: DocumentLike
     .replace(/\s*[-|–—]\s*(?:Google Meet|Microsoft Teams|Zoom(?:\s+Workplace)?)\s*$/i, "")
     .replace(/^Meet\s*[-–—]\s*/i, "")
     .trim();
+
+  // Check in-page meeting title nodes when <title> is empty, generic, or just a Meet room code (`abc-defg-hij`)
+  const isGenericOrCode =
+    !cleaned ||
+    /^google meet$|^microsoft teams$|^zoom$/i.test(cleaned) ||
+    (platform === "google-meet" && /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(cleaned));
+  if (isGenericOrCode) {
+    const titleSelectors =
+      platform === "google-meet"
+        ? [".u6vdEc", "[data-meeting-title]"]
+        : platform === "microsoft-teams"
+          ? ['h2[data-tid="chat-title"] span', 'h2[data-tid="chat-title"]']
+          : [];
+    const inPageTitleEl = titleSelectors.length > 0 ? queryFirst(doc, titleSelectors) : null;
+    const inPageTitle = normalizeCaptionText(inPageTitleEl?.textContent || "");
+    if (inPageTitle && !/^google meet$|^microsoft teams$|^zoom$/i.test(inPageTitle)) {
+      cleaned = inPageTitle;
+    }
+  }
 
   if (!cleaned || /^google meet$|^microsoft teams$|^zoom$/i.test(cleaned)) {
     const fallbackMap: Record<MeetingPlatform, string> = {
@@ -166,7 +204,7 @@ function parseColonCaption(raw: string): { speaker: string; text: string } {
 }
 
 // ============================================================================
-// 1. Google Meet Adapter
+// 1. Google Meet Adapter (aligned with TranscripTonic v3.4.5 & Sotto v0.5.2)
 // ============================================================================
 const MEET_CONTAINER_SELECTORS = [
   '[role="region"][aria-label*="Caption" i]',
@@ -175,6 +213,9 @@ const MEET_CONTAINER_SELECTORS = [
   ".a4cQT",
   ".iOzk7",
   '[data-is-captions-container="true"]',
+  // Locale-independent fallbacks for non-EN/ZH Google Meet UIs
+  'div[role="region"][tabindex="0"]',
+  'div[aria-live="polite"][jscontroller]',
 ];
 
 const MEET_BLOCK_SELECTORS = [
@@ -200,6 +241,8 @@ const MEET_TEXT_SELECTORS = [
   ".CNusmb",
   'div[jsname="YSxPC"]',
   'span[jsname="YSxPC"]',
+  ".bh44bd",
+  ".iTTPOb",
 ];
 
 function extractGoogleMeetCaptions(doc: DocumentLike): CaptionExtractionResult {
@@ -221,6 +264,14 @@ function extractGoogleMeetCaptions(doc: DocumentLike): CaptionExtractionResult {
       let rawText = "";
       if (textEls.length > 0) {
         rawText = textEls.map((n) => normalizeCaptionText(n.textContent || "")).filter(Boolean).join(" ");
+      } else if (
+        block.lastElementChild &&
+        block.lastElementChild !== speakerEl &&
+        !nodeContains(block.lastElementChild, speakerEl) &&
+        !nodeContains(speakerEl, block.lastElementChild)
+      ) {
+        // Anti-rot structural fallback: Meet blocks render [header: avatar+name][text]
+        rawText = normalizeCaptionText(block.lastElementChild.textContent || "");
       } else {
         const full = normalizeCaptionText(block.textContent || "");
         const spkClean = normalizeCaptionText(rawSpeaker);
@@ -231,7 +282,7 @@ function extractGoogleMeetCaptions(doc: DocumentLike): CaptionExtractionResult {
       }
 
       const text = normalizeCaptionText(rawText);
-      if (!text) continue;
+      if (!text || isSystemCaptionStatus(text)) continue;
 
       captions.push({
         speaker: normalizeSpeakerName(rawSpeaker || "Speaker"),
@@ -242,7 +293,7 @@ function extractGoogleMeetCaptions(doc: DocumentLike): CaptionExtractionResult {
   } else {
     // Fallback if Meet renders plain text directly inside region
     const fallbackText = normalizeCaptionText(container.textContent || "");
-    if (fallbackText) {
+    if (fallbackText && !isSystemCaptionStatus(fallbackText)) {
       const parsed = parseColonCaption(fallbackText);
       captions.push({
         speaker: parsed.speaker,
@@ -256,17 +307,23 @@ function extractGoogleMeetCaptions(doc: DocumentLike): CaptionExtractionResult {
 }
 
 // ============================================================================
-// 2. Microsoft Teams Web Adapter
+// 2. Microsoft Teams Web Adapter (2026 Redesign + teams.cloud.microsoft aligned)
 // ============================================================================
 const TEAMS_CONTAINER_SELECTORS = [
-  '[data-tid="closed-captions-renderer"]',
+  // Exact priority order (2026 redesign first; avoids matching toolbar toggle buttons)
+  '[data-tid="closed-caption-renderer-wrapper"]',
+  '[data-tid="closed-caption-v2-virtual-list-content"]',
   '[data-tid="closed-caption-v2-window-wrapper"]',
   '[data-tid="closed-captions-v2-renderer"]',
+  '[data-tid="closed-captions-renderer"]',
   '[aria-live="polite"][class*="caption" i]',
   '[role="region"][aria-label*="Caption" i]',
+  '[role="region"][aria-label*="字幕"]',
 ];
 
 const TEAMS_ITEM_SELECTORS = [
+  ".fui-ChatMessageCompact",
+  '[data-tid="closed-caption-chat-message"]',
   '[data-tid="closed-caption-item"]',
   '[class*="fui-ChatMessage"]',
   ".ui-chat__item",
@@ -276,6 +333,7 @@ const TEAMS_ITEM_SELECTORS = [
 const TEAMS_SPEAKER_SELECTORS = [
   '[data-tid="author"]',
   '[data-tid="closed-caption-author"]',
+  ".ui-chat__message__author",
   '[class*="author" i]',
 ];
 
@@ -285,8 +343,26 @@ const TEAMS_TEXT_SELECTORS = [
   '[class*="caption-text" i]',
 ];
 
+function findTeamsCaptionsContainer(doc: DocumentLike): QueryableNode | null {
+  const direct = queryFirst(doc, TEAMS_CONTAINER_SELECTORS);
+  if (direct) return direct;
+  // Anti-rot fallback (Zerg00s v5.0.0): anchor on real caption text and walk up to outermost wrapper
+  const textEl = queryFirst(doc, TEAMS_TEXT_SELECTORS);
+  let container: QueryableNode | null = null;
+  for (let cur = textEl?.parentElement ?? null; cur; cur = cur.parentElement ?? null) {
+    try {
+      if (cur.matches?.('[data-tid*="closed-caption"]')) {
+        container = cur;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return container ?? textEl?.parentElement ?? null;
+}
+
 function extractTeamsCaptions(doc: DocumentLike): CaptionExtractionResult {
-  const container = queryFirst(doc, TEAMS_CONTAINER_SELECTORS);
+  const container = findTeamsCaptionsContainer(doc);
   if (!container) {
     return { platform: "microsoft-teams", containerFound: false, captions: [] };
   }
@@ -309,7 +385,7 @@ function extractTeamsCaptions(doc: DocumentLike): CaptionExtractionResult {
             : full;
       }
       const text = normalizeCaptionText(rawText);
-      if (!text) continue;
+      if (!text || isSystemCaptionStatus(text)) continue;
 
       captions.push({
         speaker: normalizeSpeakerName(rawSpeaker || "Speaker"),
@@ -324,7 +400,7 @@ function extractTeamsCaptions(doc: DocumentLike): CaptionExtractionResult {
     for (let i = 0; i < textEls.length; i++) {
       const tNode = textEls[i]!;
       const text = normalizeCaptionText(tNode.textContent || "");
-      if (!text) continue;
+      if (!text || isSystemCaptionStatus(text)) continue;
       const speaker = normalizeSpeakerName(speakerEls[i]?.textContent || "Speaker");
       captions.push({
         speaker,
@@ -338,10 +414,29 @@ function extractTeamsCaptions(doc: DocumentLike): CaptionExtractionResult {
 }
 
 // ============================================================================
-// 3. Zoom Web Client Adapter
+// 3. Zoom Web Client Adapter (#webclient iframe + Full Transcript Panel + 2026 Overlay)
 // ============================================================================
+const ZOOM_PANEL_CONTAINER_SELECTORS = [
+  "#full-transcription",
+  ".lt-full-transcript",
+];
+
+const ZOOM_PANEL_ITEM_SELECTORS = [
+  ".lt-full-transcript__item",
+  '[class*="full-transcript__item" i]',
+  '[role="listitem"]',
+];
+
+const ZOOM_PANEL_TEXT_SELECTORS = [
+  '[class*="msg" i]',
+  '[class*="text" i]',
+  "p",
+];
+
 const ZOOM_CONTAINER_SELECTORS = [
   ".live-transcription-subtitle__box",
+  "#live-transcription-subtitle",
+  '[class*="live-transcription-subtitle" i]',
   '[class*="caption-window" i]',
   '[class*="transcript-list" i]',
   '[id*="live-transcription" i]',
@@ -370,10 +465,105 @@ const ZOOM_TEXT_SELECTORS = [
   "p",
 ];
 
+/**
+ * Resolves the active Zoom meeting document: on `app.zoom.us/wc/*`, the meeting UI
+ * renders inside a same-origin `<iframe id="webclient">`. Falls back safely to `doc`.
+ */
+export function resolveZoomDocument(doc: DocumentLike): DocumentLike {
+  try {
+    const iframe = doc.querySelector("#webclient");
+    const inner = iframe?.contentDocument;
+    if (inner && typeof inner.querySelector === "function") {
+      return inner;
+    }
+  } catch {
+    // Cross-origin iframe — fall back to top document
+  }
+  return doc;
+}
+
+function extractZoomOverlaySpeaker(
+  container: QueryableNode,
+  textNode: QueryableNode,
+): string {
+  const host = container.querySelector("#live-transcription-subtitle") ?? container;
+  const children = host.children ? Array.from(host.children) : [];
+  for (const child of children) {
+    if (child === textNode || nodeContains(child, textNode)) break;
+    const tag = (child.tagName || "").toUpperCase();
+    if (tag === "IMG") {
+      const alt = normalizeCaptionText(
+        child.getAttribute?.("alt") || child.getAttribute?.("aria-label") || "",
+      );
+      if (alt) return alt;
+    } else {
+      const txt = normalizeCaptionText(child.textContent || "");
+      if (txt && txt.length <= 42) return txt;
+    }
+  }
+  return "";
+}
+
 function extractZoomCaptions(doc: DocumentLike): CaptionExtractionResult {
-  const container = queryFirst(doc, ZOOM_CONTAINER_SELECTORS);
+  const targetDoc = resolveZoomDocument(doc);
+
+  // 1. Prefer Full Transcript side panel when open (retains full speaker history)
+  const panel = queryFirst(targetDoc, ZOOM_PANEL_CONTAINER_SELECTORS);
+  if (panel) {
+    const panelItems = deduplicateNestedNodes(queryAllFirstMatch(panel, ZOOM_PANEL_ITEM_SELECTORS));
+    const captions: ExtractedCaption[] = [];
+    let lastSpeaker = "Speaker";
+    for (const item of panelItems) {
+      const speakerEl = queryFirst(item, ZOOM_SPEAKER_SELECTORS);
+      const rawSpeaker = normalizeCaptionText(speakerEl?.textContent || "");
+      let textEl: QueryableNode | null = null;
+      for (const sel of ZOOM_PANEL_TEXT_SELECTORS) {
+        let candidates: QueryableNode[] = [];
+        try {
+          candidates = Array.from(item.querySelectorAll(sel));
+        } catch {
+          candidates = [];
+        }
+        const found = candidates.find(
+          (node) =>
+            node !== speakerEl &&
+            !nodeContains(speakerEl, node) &&
+            !nodeContains(node, speakerEl),
+        );
+        if (found) {
+          textEl = found;
+          break;
+        }
+      }
+      let speaker = rawSpeaker;
+      let text = normalizeCaptionText(textEl?.textContent || "");
+      if (!text) {
+        const full = normalizeCaptionText(item.textContent || "");
+        if (speaker && full.startsWith(speaker)) {
+          text = full.slice(speaker.length).replace(/^[:：\s]+/, "").trim();
+        } else {
+          const parsed = parseColonCaption(full);
+          speaker = speaker || parsed.speaker;
+          text = parsed.text;
+        }
+      }
+      if (!text || isSystemCaptionStatus(text)) continue;
+      if (speaker) lastSpeaker = speaker;
+      captions.push({
+        speaker: normalizeSpeakerName(speaker || lastSpeaker),
+        text,
+        nodeKey: getStableNodeKey(item, "zoom-panel"),
+      });
+    }
+    if (captions.length > 0) {
+      return { platform: "zoom-web", containerFound: true, captions };
+    }
+  }
+
+  // 2. Live rolling subtitle overlay (`.live-transcription-subtitle__box` / `#live-transcription-subtitle`)
+  const container = queryFirst(targetDoc, ZOOM_CONTAINER_SELECTORS);
   if (!container) {
-    return { platform: "zoom-web", containerFound: false, captions: [] };
+    return { platform: "zoom-web", containerFound: Boolean(panel), captions: [] };
   }
 
   const items = deduplicateNestedNodes(queryAllFirstMatch(container, ZOOM_ITEM_SELECTORS));
@@ -417,12 +607,21 @@ function extractZoomCaptions(doc: DocumentLike): CaptionExtractionResult {
           text = full.slice(speaker.length).replace(/^[:：\s]+/, "").trim();
         } else {
           const parsed = parseColonCaption(full);
-          speaker = speaker || parsed.speaker;
-          text = parsed.text;
+          if (parsed.speaker !== "Speaker") {
+            speaker = speaker || parsed.speaker;
+            text = parsed.text;
+          } else {
+            text = full;
+          }
         }
       }
 
-      if (!text) continue;
+      // 2026 Zoom overlay fallback: sibling <img alt> or initials bubble (`<span>DS</span>`) before `.live-transcription-subtitle__item`
+      if (!speaker) {
+        speaker = extractZoomOverlaySpeaker(container, item);
+      }
+
+      if (!text || isSystemCaptionStatus(text)) continue;
       captions.push({
         speaker: normalizeSpeakerName(speaker || "Speaker"),
         text,
@@ -431,7 +630,7 @@ function extractZoomCaptions(doc: DocumentLike): CaptionExtractionResult {
     }
   } else {
     const raw = normalizeCaptionText(container.textContent || "");
-    if (raw) {
+    if (raw && !isSystemCaptionStatus(raw)) {
       const parsed = parseColonCaption(raw);
       captions.push({
         speaker: parsed.speaker,

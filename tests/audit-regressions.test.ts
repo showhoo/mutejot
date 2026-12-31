@@ -14,7 +14,9 @@ import {
   testByokConnection,
 } from "../src/ai/summarizer.js";
 import {
+  detectMeetingPlatform,
   extractCaptionsFromDocument,
+  extractMeetingTitle,
   type DocumentLike,
   type QueryableNode,
 } from "../src/content/platform-adapters.js";
@@ -22,6 +24,7 @@ import {
   CaptionMerger,
   computeTextOverlap,
   normalizeSpeakerName,
+  stitchRollingCaption,
 } from "../src/core/caption-merger.js";
 import {
   createSampleMeetingBundle,
@@ -1696,4 +1699,146 @@ test("Chrome MV3 Audit Regression: undefined sendRuntimeMessage fails safely, re
     if (prevWin === undefined) delete g.window;
     else g.window = prevWin;
   }
+});
+
+test("GitHub Benchmark Alignment: teams.cloud.microsoft, 2026 Teams redesign, Zoom #webclient iframe/panel/initials, Meet locale-agnostic & rolling-window stitching", () => {
+  // 1. New Teams domain `teams.cloud.microsoft` recognized & present in built manifests
+  assert.equal(detectMeetingPlatform("https://teams.cloud.microsoft/v2/"), "microsoft-teams");
+  const baseManifest = JSON.parse(
+    fs.readFileSync(path.join(root, "extension/manifest.base.json"), "utf8"),
+  ) as { host_permissions: string[]; content_scripts: Array<{ matches: string[] }> };
+  assert.ok(baseManifest.host_permissions.includes("https://teams.cloud.microsoft/*"));
+  assert.ok(baseManifest.content_scripts[0]!.matches.includes("https://teams.cloud.microsoft/*"));
+
+  // 2. 2026 Teams Redesign (`closed-caption-renderer-wrapper` + `.fui-ChatMessageCompact`) + `h2[data-tid="chat-title"]`
+  const tAuthor: QueryableNode = { textContent: "Dana Lin", querySelector: () => null, querySelectorAll: () => [] };
+  const tText: QueryableNode = { textContent: "Confirmed Teams v2 wrapper works.", querySelector: () => null, querySelectorAll: () => [] };
+  const tItem: QueryableNode = {
+    textContent: "Dana Lin Confirmed Teams v2 wrapper works.",
+    getAttribute: (n) => (n === "id" ? "t2026_1" : null),
+    querySelector: (s) => (s === '[data-tid="author"]' ? tAuthor : s === '[data-tid="closed-caption-text"]' ? tText : null),
+    querySelectorAll: () => [],
+  };
+  const teams2026Doc: DocumentLike = {
+    title: "Microsoft Teams",
+    textContent: "",
+    querySelector: (s) => {
+      if (s === 'h2[data-tid="chat-title"] span') return { textContent: "Q1 Architecture Review", querySelector: () => null, querySelectorAll: () => [] };
+      if (s === '[data-tid="closed-caption-renderer-wrapper"]') {
+        return { textContent: "", querySelector: () => null, querySelectorAll: (q) => (q === ".fui-ChatMessageCompact" ? [tItem] : []) };
+      }
+      return null;
+    },
+    querySelectorAll: () => [],
+  };
+  assert.equal(extractMeetingTitle("microsoft-teams", teams2026Doc), "Q1 Architecture Review");
+  const tRes = extractCaptionsFromDocument("microsoft-teams", teams2026Doc);
+  assert.equal(tRes.captions.length, 1);
+  assert.equal(tRes.captions[0]!.speaker, "Dana Lin");
+  assert.equal(tRes.captions[0]!.text, "Confirmed Teams v2 wrapper works.");
+
+  // 3. Zoom `#webclient` same-origin iframe + 2026 initials bubble (`<span>DS</span>`)
+  const zoomTextNode: QueryableNode = {
+    textContent: "Rolling captions inside Zoom webclient iframe.",
+    tagName: "SPAN",
+    getAttribute: (n) => (n === "id" ? "z_item_1" : null),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const zoomInitials: QueryableNode = {
+    textContent: "DS",
+    tagName: "SPAN",
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const zoomSubBox: QueryableNode = {
+    textContent: "DS Rolling captions inside Zoom webclient iframe.",
+    children: [zoomInitials, zoomTextNode],
+    querySelector: (s) => (s === "#live-transcription-subtitle" ? zoomSubBox : null),
+    querySelectorAll: (s) => (s === ".live-transcription-subtitle__item" ? [zoomTextNode] : []),
+  };
+  const innerZoomDoc: DocumentLike = {
+    textContent: "",
+    querySelector: (s) => (s === ".live-transcription-subtitle__box" ? zoomSubBox : null),
+    querySelectorAll: () => [],
+  };
+  const outerZoomDoc: DocumentLike = {
+    textContent: "",
+    querySelector: (s) =>
+      s === "#webclient"
+        ? { textContent: "", contentDocument: innerZoomDoc, querySelector: () => null, querySelectorAll: () => [] }
+        : null,
+    querySelectorAll: () => [],
+  };
+  const zRes = extractCaptionsFromDocument("zoom-web", outerZoomDoc);
+  assert.equal(zRes.containerFound, true);
+  assert.equal(zRes.captions.length, 1);
+  assert.equal(zRes.captions[0]!.speaker, "DS");
+  assert.equal(zRes.captions[0]!.text, "Rolling captions inside Zoom webclient iframe.");
+
+  // 4. Google Meet locale-agnostic `div[role="region"][tabindex="0"]`, `.u6vdEc` title & system-status filtering
+  const spkEl: QueryableNode = { textContent: "Kenji", querySelector: () => null, querySelectorAll: () => [] };
+  const speechEl: QueryableNode = { textContent: "Ship the localized build tomorrow.", querySelector: () => null, querySelectorAll: () => [] };
+  const meetBlock: QueryableNode = {
+    textContent: "Kenji Ship the localized build tomorrow.",
+    lastElementChild: speechEl,
+    querySelector: (s) => (s === ".NWpY1d" ? spkEl : null),
+    querySelectorAll: () => [],
+  };
+  const sysBlock: QueryableNode = {
+    textContent: "Kenji turned on live transcription",
+    lastElementChild: { textContent: "Kenji turned on live transcription", querySelector: () => null, querySelectorAll: () => [] },
+    querySelector: (s) => (s === ".NWpY1d" ? spkEl : null),
+    querySelectorAll: () => [],
+  };
+  const meetLocaleDoc: DocumentLike = {
+    title: "Meet - abc-defg-hij",
+    textContent: "",
+    querySelector: (s) => {
+      if (s === ".u6vdEc") return { textContent: "APAC Weekly Sync", querySelector: () => null, querySelectorAll: () => [] };
+      if (s === 'div[role="region"][tabindex="0"]') {
+        return { textContent: "", querySelector: () => null, querySelectorAll: (q) => (q === ".nMcdL" ? [sysBlock, meetBlock] : []) };
+      }
+      return null;
+    },
+    querySelectorAll: () => [],
+  };
+  assert.equal(extractMeetingTitle("google-meet", meetLocaleDoc), "APAC Weekly Sync");
+  const mRes = extractCaptionsFromDocument("google-meet", meetLocaleDoc);
+  assert.equal(mRes.captions.length, 1, "System transcription status line must be ignored");
+  assert.equal(mRes.captions[0]!.text, "Ship the localized build tomorrow.");
+
+  // 5. Rolling-window suffix-prefix stitching (Zoom/Meet persistent overlay drops old front words)
+  assert.equal(
+    stitchRollingCaption(
+      "We decided to ship the v0.1 release",
+      "ship the v0.1 release on Friday morning",
+    ),
+    "We decided to ship the v0.1 release on Friday morning",
+  );
+  assert.equal(
+    stitchRollingCaption(
+      "我们决定本周五正式发布这个版本",
+      "正式发布这个版本并同步上架商店",
+    ),
+    "我们决定本周五正式发布这个版本并同步上架商店",
+  );
+  const now = 1_760_000_000_000;
+  const merger = new CaptionMerger({ meetingId: "m_roll", startedAt: now });
+  merger.ingest({ speaker: "DS", text: "We decided to ship the v0.1 release", timestampMs: now, nodeKey: "zoom:1" });
+  const r2 = merger.ingest({
+    speaker: "DS",
+    text: "ship the v0.1 release on Friday morning",
+    timestampMs: now + 1500,
+    nodeKey: "zoom:1",
+  });
+  assert.equal(r2.action, "updated");
+  assert.equal(r2.utterance?.text, "We decided to ship the v0.1 release on Friday morning");
+  const rRepeat = merger.ingest({
+    speaker: "DS",
+    text: "release on Friday morning",
+    timestampMs: now + 2000,
+    nodeKey: "zoom:1",
+  });
+  assert.equal(rRepeat.action, "ignored", "Tail-only repeat must NOT overwrite or duplicate");
 });

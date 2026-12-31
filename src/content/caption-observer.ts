@@ -566,6 +566,37 @@ function initCaptionObserver(): void {
     }
   });
 
+  // On Zoom Web (`app.zoom.us/wc/*`), captions render inside same-origin `iframe#webclient`
+  let iframeObserver: MutationObserver | null = null;
+  let observedIframeBody: HTMLElement | null = null;
+
+  function syncZoomIframeObserver(): void {
+    if (disposed || platform !== "zoom-web") return;
+    try {
+      const iframe = document.querySelector("#webclient") as HTMLIFrameElement | null;
+      const body = iframe?.contentDocument?.body ?? null;
+      if (body && body !== observedIframeBody) {
+        iframeObserver?.disconnect();
+        observedIframeBody = body;
+        iframeObserver = new MutationObserver(() => {
+          if (!disposed) scheduleScan();
+        });
+        iframeObserver.observe(body, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+        });
+        scheduleScan();
+      } else if (!body && observedIframeBody) {
+        iframeObserver?.disconnect();
+        iframeObserver = null;
+        observedIframeBody = null;
+      }
+    } catch {
+      // Cross-origin iframe — ignore safely
+    }
+  }
+
   if (document.body) {
     observer.observe(document.body, {
       childList: true,
@@ -573,6 +604,7 @@ function initCaptionObserver(): void {
       characterData: true,
     });
   }
+  syncZoomIframeObserver();
 
   const onRouteEvent = () => {
     if (handleRouteTransitionIfNeeded()) {
@@ -582,7 +614,7 @@ function initCaptionObserver(): void {
   window.addEventListener("popstate", onRouteEvent);
   window.addEventListener("hashchange", onRouteEvent);
 
-  // Gentle periodic check for CC status, SPA route changes & late-mounted caption regions
+  // Gentle periodic check for CC status, SPA route changes & late-mounted caption regions/iframes
   const pollTimer = window.setInterval(() => {
     if (disposed) return;
     if (hadRuntimeId && !runtimeApi?.id) {
@@ -590,6 +622,7 @@ function initCaptionObserver(): void {
       return;
     }
     mountHost();
+    syncZoomIframeObserver();
     scanAndSend(false);
   }, 2500);
 
@@ -597,6 +630,9 @@ function initCaptionObserver(): void {
     if (disposed) return;
     disposed = true;
     observer.disconnect();
+    iframeObserver?.disconnect();
+    iframeObserver = null;
+    observedIframeBody = null;
     window.clearInterval(pollTimer);
     window.removeEventListener("popstate", onRouteEvent);
     window.removeEventListener("hashchange", onRouteEvent);

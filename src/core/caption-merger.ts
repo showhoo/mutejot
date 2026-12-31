@@ -93,6 +93,91 @@ function tokenizeForOverlap(text: string): string[] {
   return tokens;
 }
 
+function tokenizeWordsWithOffsets(text: string): Array<{ norm: string; end: number }> {
+  const tokens: Array<{ norm: string; end: number }> = [];
+  const re = /\S+/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const norm = m[0].toLowerCase().replace(PUNCT_RE, "").trim();
+    if (norm) tokens.push({ norm, end: re.lastIndex });
+  }
+  return tokens;
+}
+
+/**
+ * Stitches rolling subtitle overlays (e.g. Zoom `#live-transcription-subtitle`) where older words
+ * drop off the front while new words arrive at the end:
+ *   `"We decided to ship the v0.1 release"` + `"ship the v0.1 release on Friday"`
+ *   -> `"We decided to ship the v0.1 release on Friday"`
+ * Returns `null` when no clean suffix-prefix rolling overlap exists.
+ */
+export function stitchRollingCaption(prevText: string, nextText: string): string | null {
+  const prev = normalizeCaptionText(prevText);
+  const next = normalizeCaptionText(nextText);
+  if (!prev || !next || prev === next) return null;
+
+  const prevNorm = stripPunctuationForCompare(prev);
+  const nextNorm = stripPunctuationForCompare(next);
+  if (!prevNorm || !nextNorm || nextNorm.startsWith(prevNorm) || prevNorm.endsWith(nextNorm)) {
+    return null;
+  }
+
+  // 1. Word-level suffix-prefix overlap for Latin / space-separated captions (k >= 3 words)
+  const ot = tokenizeWordsWithOffsets(prev);
+  const nt = tokenizeWordsWithOffsets(next);
+  if (ot.length >= 3 && nt.length >= 3) {
+    const maxK = Math.min(ot.length, nt.length);
+    for (let k = maxK; k >= 3; k--) {
+      let match = true;
+      for (let i = 0; i < k; i++) {
+        if (ot[ot.length - k + i]!.norm !== nt[i]!.norm) {
+          match = false;
+          break;
+        }
+      }
+      if (!match) continue;
+      if (k === nt.length) return null; // tail-only repeat, no new words
+      const suffix = next.slice(nt[k - 1]!.end).trimStart();
+      if (!suffix) return null;
+      return `${prev} ${suffix}`;
+    }
+  }
+
+  // 2. Character-level suffix-prefix overlap for CJK rolling captions (k >= 4 CJK chars)
+  if (CJK_TEST_RE.test(prev) && CJK_TEST_RE.test(next)) {
+    const stripForCjk = (s: string) => {
+      const chars: Array<{ ch: string; end: number }> = [];
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i]!;
+        if (!/\s/.test(ch) && !PUNCT_RE.test(ch)) {
+          chars.push({ ch: ch.toLowerCase(), end: i + 1 });
+        }
+        PUNCT_RE.lastIndex = 0;
+      }
+      return chars;
+    };
+    const oc = stripForCjk(prev);
+    const nc = stripForCjk(next);
+    const maxK = Math.min(oc.length, nc.length);
+    for (let k = maxK; k >= 4; k--) {
+      let match = true;
+      for (let i = 0; i < k; i++) {
+        if (oc[oc.length - k + i]!.ch !== nc[i]!.ch) {
+          match = false;
+          break;
+        }
+      }
+      if (!match) continue;
+      if (k === nc.length) return null;
+      const suffix = next.slice(nc[k - 1]!.end).trimStart();
+      if (!suffix) return null;
+      return `${prev}${suffix}`;
+    }
+  }
+
+  return null;
+}
+
 /**
  * Computes similarity overlap in [0, 1] combining common-prefix ratio and token/bigram overlap
  * so both incremental word growth and tail-word revisions are cleanly detected in EN and CJK,
@@ -253,15 +338,25 @@ export class CaptionMerger {
             const prevNorm = stripPunctuationForCompare(candidate.text);
             const hasCjk = CJK_TEST_RE.test(prevNorm) || CJK_TEST_RE.test(nextNorm);
 
-            // Guard against stale truncated prefixes re-emitted on the same DOM node
+            // Guard against stale truncated prefixes or tail-only repeats re-emitted on the same DOM node
             if (
               prevNorm &&
               nextNorm &&
-              prevNorm.startsWith(nextNorm) &&
-              (prevNorm.length - nextNorm.length > (hasCjk ? 1 : 4) ||
-                nextNorm.length < prevNorm.length * 0.85)
+              (prevNorm.endsWith(nextNorm) ||
+                (prevNorm.startsWith(nextNorm) &&
+                  (prevNorm.length - nextNorm.length > (hasCjk ? 1 : 4) ||
+                    nextNorm.length < prevNorm.length * 0.85)))
             ) {
               return { action: "ignored", utterance: null };
+            }
+
+            // Rolling subtitle window (Zoom persistent node drops front words as new words arrive)
+            const stitched = stitchRollingCaption(candidate.text, text);
+            if (stitched) {
+              candidate.text = stitched;
+              this.updateWordCountFor(candidate.id, stitched);
+              this.lastUpdatedAtById.set(candidate.id, ts);
+              return { action: "updated", utterance: { ...candidate } };
             }
 
             // Pure extension or genuine in-place revision on the same live DOM node
@@ -308,15 +403,26 @@ export class CaptionMerger {
           return { action: "updated", utterance: { ...latest } };
         }
 
-        // Ignore stale truncated prefix re-emitted by virtualized DOM (handles both Latin & CJK density!)
+        // Ignore stale truncated prefix or tail-only repeat re-emitted by virtualized/rolling DOM
         if (
           prevNorm &&
           nextNorm &&
-          prevNorm.startsWith(nextNorm) &&
-          (prevNorm.length - nextNorm.length > (hasCjk ? 1 : 4) ||
-            nextNorm.length < prevNorm.length * 0.85)
+          (prevNorm.endsWith(nextNorm) ||
+            (prevNorm.startsWith(nextNorm) &&
+              (prevNorm.length - nextNorm.length > (hasCjk ? 1 : 4) ||
+                nextNorm.length < prevNorm.length * 0.85)))
         ) {
           return { action: "ignored", utterance: null };
+        }
+
+        // Rolling subtitle window (old front words dropped while new words arrive at the tail)
+        const stitched = stitchRollingCaption(latest.text, text);
+        if (stitched) {
+          latest.text = stitched;
+          if (nodeKey) latest.nodeKey = nodeKey;
+          this.updateWordCountFor(latest.id, stitched);
+          this.lastUpdatedAtById.set(latest.id, ts);
+          return { action: "updated", utterance: { ...latest } };
         }
 
         // Incremental revision / tail-word correction ("ship Friday" -> "ship Monday")

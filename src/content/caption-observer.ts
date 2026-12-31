@@ -180,8 +180,8 @@ function initCaptionObserver(): void {
   const runtimeApi = (globalThis as any).browser?.runtime ?? (globalThis as any).chrome?.runtime;
   const hadRuntimeId = Boolean(runtimeApi?.id);
 
-  // Load persisted UI language preference & react to live language toggles
-  void loadLanguagePreference(lang).then((savedLang) => {
+  // Load persisted UI language preference & react to live language toggles (never touch host localStorage)
+  void loadLanguagePreference(lang, false).then((savedLang) => {
     if (disposed) return;
     if (savedLang !== lang) {
       lang = savedLang;
@@ -194,7 +194,7 @@ function initCaptionObserver(): void {
       lang = nextLang;
       renderPill();
     }
-  });
+  }, false);
 
   // Mount Closed Shadow DOM pill (zero host CSS leakage!)
   const host = document.createElement("div");

@@ -171,7 +171,10 @@ export function requestOriginPermissionSync(originPattern: string): Promise<bool
     return Promise.resolve(true);
   }
   try {
-    return Promise.resolve(api.request({ origins: [originPattern] })).then(Boolean);
+    return Promise.resolve(api.request({ origins: [originPattern] })).then(
+      (granted) => Boolean(granted),
+      () => false,
+    );
   } catch {
     return Promise.resolve(false);
   }
@@ -196,7 +199,10 @@ export async function sendRuntimeMessage<T = unknown>(
   }
   try {
     const res = await api.sendMessage(message);
-    return (res as RuntimeResponse<T>) ?? { ok: true };
+    if (res === undefined || res === null) {
+      return { ok: false, error: "No response from extension background" };
+    }
+    return res as RuntimeResponse<T>;
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -392,7 +398,10 @@ export function formatThemeButtonLabel(
   return { text: compact ? icon : `${icon} ${word}`, ariaLabel };
 }
 
-export async function loadLanguagePreference(fallback: UiLanguage): Promise<UiLanguage> {
+export async function loadLanguagePreference(
+  fallback: UiLanguage,
+  useLocalStorage = true,
+): Promise<UiLanguage> {
   const localArea = g.browser?.storage?.local ?? g.chrome?.storage?.local;
   if (localArea?.get) {
     try {
@@ -404,13 +413,15 @@ export async function loadLanguagePreference(fallback: UiLanguage): Promise<UiLa
       // ignore
     }
   }
-  try {
-    if (typeof localStorage !== "undefined") {
-      const v = localStorage.getItem(LANG_STORAGE_KEY);
-      if (v === "en" || v === "zh-CN") return v;
+  if (useLocalStorage) {
+    try {
+      if (typeof localStorage !== "undefined") {
+        const v = localStorage.getItem(LANG_STORAGE_KEY);
+        if (v === "en" || v === "zh-CN") return v;
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
   return fallback;
 }
@@ -427,7 +438,10 @@ export function applyDocumentLanguage(
   }
 }
 
-export function subscribeLanguagePreference(onChange: (lang: UiLanguage) => void): () => void {
+export function subscribeLanguagePreference(
+  onChange: (lang: UiLanguage) => void,
+  useLocalStorage = true,
+): () => void {
   const storageApi = g.browser?.storage ?? g.chrome?.storage;
   const onStorageChanged = (changes: Record<string, { newValue?: unknown }>, areaName?: string) => {
     const nv = changes?.[LANG_STORAGE_KEY]?.newValue;
@@ -442,7 +456,7 @@ export function subscribeLanguagePreference(onChange: (lang: UiLanguage) => void
       onChange(ev.newValue);
     }
   };
-  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  if (useLocalStorage && typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("storage", onWindowStorage);
   }
 
@@ -452,7 +466,7 @@ export function subscribeLanguagePreference(onChange: (lang: UiLanguage) => void
     } catch {
       // ignore
     }
-    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+    if (useLocalStorage && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
       window.removeEventListener("storage", onWindowStorage);
     }
   };

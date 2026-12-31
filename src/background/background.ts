@@ -625,8 +625,24 @@ async function openHubPage(meetingId?: string): Promise<void> {
 // Runtime Message Router
 // ============================================================================
 ext?.runtime?.onMessage?.addListener?.(
-  (message: RuntimeMessage, sender: { tab?: { id?: number } }, sendResponse: (res: RuntimeResponse) => void) => {
+  (
+    message: RuntimeMessage,
+    sender: { tab?: { id?: number; url?: string }; url?: string },
+    sendResponse: (res: RuntimeResponse) => void,
+  ) => {
     const senderTabId = typeof sender?.tab?.id === "number" ? sender.tab.id : null;
+    const extRootUrl = typeof ext?.runtime?.getURL === "function" ? String(ext.runtime.getURL("")) : "";
+    const senderUrl =
+      typeof sender?.url === "string"
+        ? sender.url
+        : typeof sender?.tab?.url === "string"
+          ? sender.tab.url
+          : "";
+    const isExtensionPageSender =
+      senderTabId === null ||
+      (Boolean(extRootUrl) && senderUrl.startsWith(extRootUrl)) ||
+      /^(?:moz|chrome)-extension:\/\//i.test(senderUrl);
+    const controlSenderTabId = isExtensionPageSender ? null : senderTabId;
     const safeSendResponse = (res: RuntimeResponse): void => {
       try {
         sendResponse(res);
@@ -737,12 +753,12 @@ ext?.runtime?.onMessage?.addListener?.(
             return;
           }
           case "MUTEJOT_TOGGLE_CAPTURE": {
-            const res = await serializeTask(() => handleToggleCapture(message.action, senderTabId));
+            const res = await serializeTask(() => handleToggleCapture(message.action, controlSenderTabId));
             safeSendResponse(res);
             return;
           }
           case "MUTEJOT_QUICK_TAG": {
-            const res = await serializeTask(() => handleQuickTag(message.tag, senderTabId));
+            const res = await serializeTask(() => handleQuickTag(message.tag, controlSenderTabId));
             safeSendResponse(res);
             return;
           }

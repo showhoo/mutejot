@@ -36,9 +36,11 @@ import { safeSlice, slugifyFilename } from "../src/shared/dom-safe.js";
 import {
   extractMeetingRoute,
   extractOriginPattern,
+  loadLanguagePreference,
   normalizeByokBaseUrl,
   openSidebarSync,
   requestOriginPermissionSync,
+  sendRuntimeMessage,
   subscribeLanguagePreference,
   subscribeThemePreference,
 } from "../src/shared/platform.js";
@@ -1614,4 +1616,84 @@ test("Final Sign-Off Regression: offline summary prioritizes explicit user tags 
 
   const obsSrc = fs.readFileSync(path.join(root, "src/content/caption-observer.ts"), "utf8");
   assert.match(obsSrc, /else if \(res\?\.ok\)/);
+});
+
+test("Chrome MV3 Audit Regression: undefined sendRuntimeMessage fails safely, rejected permission resolves false & content script skips host localStorage", async () => {
+  const g = globalThis as Record<string, unknown>;
+  const prevBrowser = g.browser;
+  const prevChrome = g.chrome;
+  const prevLs = g.localStorage;
+  const prevWin = g.window;
+
+  let lsReads = 0;
+  let winListeners = 0;
+
+  try {
+    // 1. sendRuntimeMessage MUST treat undefined/null responses as failure (never fake ok:true)
+    g.browser = {
+      runtime: {
+        sendMessage: async () => undefined,
+      },
+      permissions: {
+        request: () => Promise.reject(new Error("Host permission rejected by browser policy")),
+      },
+      storage: {
+        local: {
+          get: async () => ({}),
+        },
+        onChanged: {
+          addListener() {},
+          removeListener() {},
+        },
+      },
+    };
+    delete g.chrome;
+
+    const undefRes = await sendRuntimeMessage({ type: "MUTEJOT_GET_ACTIVE_STATE" });
+    assert.equal(undefRes.ok, false, "undefined IPC response must never return ok:true");
+    assert.ok(undefRes.error && undefRes.error.length > 0);
+
+    // 2. requestOriginPermissionSync MUST gracefully resolve false when permissions.request rejects
+    const permGranted = await requestOriginPermissionSync("https://api.openai.com/*");
+    assert.equal(permGranted, false, "rejected permissions.request must resolve to false");
+
+    // 3. loadLanguagePreference(..., false) & subscribeLanguagePreference(..., false) never touch host localStorage
+    g.localStorage = {
+      getItem() {
+        lsReads++;
+        return "zh-CN";
+      },
+    };
+    g.window = {
+      addEventListener() {
+        winListeners++;
+      },
+      removeEventListener() {},
+    };
+    const resolvedLang = await loadLanguagePreference("en", false);
+    assert.equal(resolvedLang, "en");
+    assert.equal(lsReads, 0, "content script must NOT read host window.localStorage");
+    const unsub = subscribeLanguagePreference(() => {}, false);
+    unsub();
+    assert.equal(winListeners, 0, "content script must NOT attach storage listener to host window");
+
+    // Structural verification in caption-observer.ts and background.ts extension-tab control guard
+    const obsSrc = fs.readFileSync(path.join(root, "src/content/caption-observer.ts"), "utf8");
+    assert.match(obsSrc, /loadLanguagePreference\(lang,\s*false\)/);
+    assert.match(obsSrc, /subscribeLanguagePreference\([\s\S]*?,\s*false\)/);
+
+    const bgSrc = fs.readFileSync(path.join(root, "src/background/background.ts"), "utf8");
+    assert.match(bgSrc, /const isExtensionPageSender =/);
+    assert.match(bgSrc, /handleToggleCapture\(message\.action,\s*controlSenderTabId\)/);
+    assert.match(bgSrc, /handleQuickTag\(message\.tag,\s*controlSenderTabId\)/);
+  } finally {
+    if (prevBrowser === undefined) delete g.browser;
+    else g.browser = prevBrowser;
+    if (prevChrome === undefined) delete g.chrome;
+    else g.chrome = prevChrome;
+    if (prevLs === undefined) delete g.localStorage;
+    else g.localStorage = prevLs;
+    if (prevWin === undefined) delete g.window;
+    else g.window = prevWin;
+  }
 });

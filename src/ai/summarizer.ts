@@ -290,7 +290,10 @@ export function generateOfflineSummary(
   const safeTitle = String(meeting.title || "Meeting Notes").replace(/[\r\n]+/g, " ").trim() || "Meeting Notes";
   const analysis = analyzeMeetingOffline(utterances);
   const dateStr = formatIsoDate(meeting.startedAt);
-  const maxRelSec = utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
+  const maxRelSec = utterances.reduce(
+    (m, u) => (Number.isFinite(u.relativeSec) ? Math.max(m, u.relativeSec) : m),
+    0,
+  );
   const durationLabel = formatDuration(meeting.startedAt, meeting.endedAt, maxRelSec);
   const platformLabel = getPlatformLabel(meeting.platform, lang);
 
@@ -701,7 +704,10 @@ function buildProviderRequest(
       messages: [{ role: "user", content: user }],
     };
   } else if (settings.provider === "gemini") {
-    const normalizedGeminiModel = model.replace(/^models\//i, "");
+    const normalizedGeminiModel = model.replace(/^models\//i, "").trim();
+    if (!normalizedGeminiModel) {
+      throw new Error("Model name is required for BYOK AI summary.");
+    }
     const safeModel = encodeURIComponent(normalizedGeminiModel);
     if (!basePath.includes(":generateContent")) {
       parsedUrl.pathname = basePath.endsWith("/models")
@@ -858,7 +864,7 @@ async function invokeProviderRequest(
   }
 
   if (!res.ok) {
-    const safeSnippet = redactSecrets(rawText.slice(0, 240), apiKey);
+    const safeSnippet = safeSlice(redactSecrets(rawText.slice(0, 4096), apiKey), 240);
     throw new Error(`Provider returned HTTP ${res.status}${safeSnippet ? `: ${safeSnippet}` : ""}`);
   }
 
@@ -866,7 +872,7 @@ async function invokeProviderRequest(
   try {
     data = rawText.trim() ? JSON.parse(rawText) : null;
   } catch {
-    const safePreview = redactSecrets(rawText.slice(0, 120), apiKey);
+    const safePreview = safeSlice(redactSecrets(rawText.slice(0, 4096), apiKey), 120);
     throw new Error(
       `AI provider returned invalid JSON response${safePreview ? `: ${safePreview}` : ""}`,
     );
@@ -879,7 +885,7 @@ async function invokeProviderRequest(
         : typeof data.error?.message === "string"
           ? data.error.message
           : JSON.stringify(data.error);
-    throw new Error(`Provider error: ${redactSecrets(errMsg.slice(0, 240), apiKey)}`);
+    throw new Error(`Provider error: ${safeSlice(redactSecrets(errMsg.slice(0, 4096), apiKey), 240)}`);
   }
 
   const trimmed = extractTextFromProviderJson(settings.provider, data).trim();

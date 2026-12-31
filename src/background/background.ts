@@ -561,7 +561,10 @@ async function handleAddManualUtterance(
   let relativeSecOverride: number | undefined;
   if (!isLiveMeeting && meeting.status === "ended") {
     const existing = merger.getUtterances();
-    const lastSec = existing.reduce((m, u) => Math.max(m, u.relativeSec), 0);
+    const lastSec = existing.reduce(
+      (m, u) => (Number.isFinite(u.relativeSec) ? Math.max(m, u.relativeSec) : m),
+      0,
+    );
     relativeSecOverride = existing.length === 0 ? 0 : lastSec + 10;
   }
   const added = merger.appendManual(

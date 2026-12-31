@@ -83,30 +83,37 @@ export function openSidebarSync(windowId?: number): OpenSidebarSyncResult {
  * - Leaves explicit schemes intact so insecure remote `http://` or `javascript:` URLs
  *   continue to be strictly rejected by `extractOriginPattern()`.
  */
+function stripTrailingPathSlashes(urlStr: string): string {
+  const qIdx = urlStr.search(/[?#]/);
+  if (qIdx === -1) return urlStr.replace(/\/+$/, "");
+  return `${urlStr.slice(0, qIdx).replace(/\/+$/, "")}${urlStr.slice(qIdx)}`;
+}
+
 export function normalizeByokBaseUrl(raw: string): string {
   if (!raw || typeof raw !== "string") return "";
   const trimmed = raw.trim();
   if (!trimmed) return "";
 
   if (/^(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)/i.test(trimmed)) {
-    return `http://${trimmed}`.replace(/\/+$/, "");
+    return stripTrailingPathSlashes(`http://${trimmed}`);
   }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
-    return trimmed.replace(/\/+$/, "");
+    return stripTrailingPathSlashes(trimmed);
   }
   // Preserve non-HTTP schemes (e.g. javascript:, data:, file:) so extractOriginPattern rejects them
   if (/^[a-z][a-z0-9+.-]*:(?!\d+(?:\/|$))/i.test(trimmed)) {
     return trimmed;
   }
   if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/|$)/i.test(trimmed)) {
-    return `https://${trimmed}`.replace(/\/+$/, "");
+    return stripTrailingPathSlashes(`https://${trimmed}`);
   }
   return trimmed;
 }
 
 /**
  * Extracts a safe MV3 host origin permission pattern (`https://host/*` or `http://127.0.0.1/*` / `http://localhost/*`)
- * from a user-configured BYOK endpoint URL. Rejects insecure non-localhost `http://` URLs and embedded credentials.
+ * from a user-configured BYOK endpoint URL. Rejects insecure non-localhost `http://` URLs,
+ * embedded credentials, and non-MV3-compatible hosts (e.g. IPv6 literals or leading/trailing dots).
  */
 export function extractOriginPattern(endpointUrl: string): string | null {
   if (!endpointUrl || typeof endpointUrl !== "string") return null;
@@ -118,7 +125,17 @@ export function extractOriginPattern(endpointUrl: string): string | null {
   }
   if (parsed.username || parsed.password) return null;
   const host = parsed.hostname.toLowerCase();
-  if (!host || host.includes("..")) return null;
+  if (
+    !host ||
+    host.includes("..") ||
+    host.startsWith(".") ||
+    host.endsWith(".") ||
+    host.includes("[") ||
+    host.includes("]") ||
+    host.includes(":")
+  ) {
+    return null;
+  }
   if (parsed.protocol === "https:") {
     return `https://${host}/*`;
   }

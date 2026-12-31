@@ -125,7 +125,7 @@ function buildStylesXml(): string {
 }
 
 function paragraphXml(text: string, styleId = "Normal"): string {
-  const lines = text.split(/\r?\n/);
+  const lines = text.split(/\r\n|\r|\n/);
   const runs = lines
     .map((line, idx) => `${idx > 0 ? "<w:br/>" : ""}<w:t xml:space="preserve">${escapeXml(line)}</w:t>`)
     .join("");
@@ -136,7 +136,7 @@ function utteranceParagraphXml(u: UtteranceRecord, lang: UiLanguage): string {
   const ts = `[${formatRelativeTime(u.relativeSec)}] `;
   const speakerPart = `${u.speaker}`;
   const tagPart = u.tag !== "none" ? ` [${getTagLabel(u.tag, lang)}]` : "";
-  const textLines = String(u.text || "").split(/\r?\n/);
+  const textLines = String(u.text || "").split(/\r\n|\r|\n/);
   const textRuns = textLines
     .map(
       (line, idx) =>
@@ -253,7 +253,10 @@ export function buildMeetingDocumentXml(input: BuildMeetingDocxInput): string {
   const isZh = lang === "zh-CN";
   const analysis = analyzeMeetingOffline(utterances);
   const dateLabel = formatIsoDate(meeting.startedAt);
-  const maxRelSec = utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
+  const maxRelSec = utterances.reduce(
+    (m, u) => (Number.isFinite(u.relativeSec) ? Math.max(m, u.relativeSec) : m),
+    0,
+  );
   const durationLabel = formatDuration(meeting.startedAt, meeting.endedAt, maxRelSec);
 
   const bodyParts: string[] = [];

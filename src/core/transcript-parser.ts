@@ -16,7 +16,8 @@ import {
 } from "../shared/types.js";
 
 const CUE_TS_RE = /^\d+:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?$/;
-const VTT_VOICE_TAG_RE = /<v(?:\.[^>\s]+)*\s+([^>]+)>/i;
+const VTT_VOICE_TAG_RE =
+  /^(?:<(?:i|b|u|c(?:\.[^>.\s]+)*|ruby|rt|lang)[^<>]*>\s*)*<v(?:\.[^>.\s]+)*\s+([^<>]+)>/i;
 
 function decodeBasicEntities(raw: string): string {
   return raw
@@ -48,32 +49,41 @@ function stripSubtitleMarkup(raw: string): string {
       // Strip inline WebVTT timestamps like <00:01:02.500>
       .replace(/<\d+:\d{2}(?::\d{2})?[.,]\d{1,3}>/g, "")
       // Strip WebVTT/SRT formatting tags (<i>, <b>, <u>, <c.color>, </v>, <font ...>, etc.)
-      .replace(/<\/?(?:v(?:\.[^>\s]+)*|c(?:\.[^>\s]+)*|i|b|u|ruby|rt|lang|font)(?:\s+[^>]*)?>/gi, "")
+      .replace(/<\/?(?:v(?:\.[^>.\s]+)*|c(?:\.[^>.\s]+)*|i|b|u|ruby|rt|lang|font)(?:\s+[^<>]*)?>/gi, "")
       // Strip any other leftover angle-bracket cue tags
-      .replace(/<\/?[a-z][^>]*>/gi, ""),
+      .replace(/<\/?[a-z][^<>]*>/gi, ""),
   );
 }
 
+function stripSrtFormattingTags(raw: string): string {
+  return raw.replace(/<\/?(?:i|b|u|s|font)(?:\s+[^<>]*)?>/gi, "");
+}
+
+type CueMarkupMode = "vtt" | "srt" | "plain";
+
 function splitSpeakerAndText(
   rawLine: string,
-  stripMarkup = true,
+  mode: CueMarkupMode = "vtt",
 ): { speaker: string; text: string } {
   const normalizedRaw = normalizeCaptionText(rawLine);
 
-  if (stripMarkup) {
-    // First check WebVTT voice tag anywhere near start (even wrapped in <i><v.cls Name>...</v></i>)
+  if (mode === "vtt") {
+    // Check WebVTT voice tag at cue start (even wrapped in <i><v.cls Name>...</v></i>)
     const voiceMatch = VTT_VOICE_TAG_RE.exec(normalizedRaw);
     if (voiceMatch && voiceMatch[1]) {
       const voiceSpeaker = normalizeSpeakerName(decodeBasicEntities(voiceMatch[1]));
-      const afterVoice = normalizedRaw.replace(VTT_VOICE_TAG_RE, "");
+      const afterVoice = normalizedRaw.slice(voiceMatch[0].length);
       const cleanText = normalizeCaptionText(stripSubtitleMarkup(afterVoice));
       return { speaker: voiceSpeaker, text: cleanText };
     }
   }
 
-  const clean = stripMarkup
-    ? normalizeCaptionText(stripSubtitleMarkup(normalizedRaw))
-    : normalizedRaw;
+  const clean =
+    mode === "vtt"
+      ? normalizeCaptionText(stripSubtitleMarkup(normalizedRaw))
+      : mode === "srt"
+        ? normalizeCaptionText(stripSrtFormattingTags(normalizedRaw))
+        : normalizedRaw;
 
   // Match "Alice Chen: We should..." or "张经理：明天前确认..."
   const colonMatch = /^([^:：\n]{1,48})([:：])(\s*)(.+)$/.exec(clean);
@@ -83,13 +93,26 @@ function splitSpeakerAndText(
     const sepSpace = colonMatch[3] ?? "";
     const candidateText = normalizeCaptionText(colonMatch[4]);
     const isUrl = candidateText.startsWith("//") || /^https?$/i.test(candidateSpeaker);
+    const isDoubleColon = colon === ":" && !sepSpace && candidateText.startsWith(":");
+    const isUriScheme =
+      colon === ":" &&
+      !sepSpace &&
+      /(?:^|\s)(?:https?|ftps?|wss?|mailto|tel|urn|data|file|about)$/i.test(candidateSpeaker);
+    const isHostPort =
+      colon === ":" &&
+      !sepSpace &&
+      /[A-Za-z0-9.-]$/.test(candidateSpeaker) &&
+      /^\d{2,5}(?:[/?#\s,.)]|$)/.test(candidateText);
     const isClockOrRatio =
       colon === ":" && !sepSpace && /\d$/.test(candidateSpeaker) && /^\d/.test(candidateText);
-    // Avoid mistaking timestamps, clock ratios, or URLs ("https://...", "Visit https://...") for a speaker name
+    // Avoid mistaking timestamps, clock ratios, host:port, :: operators, or URLs/URI schemes for a speaker name
     if (
       candidateSpeaker &&
       candidateText &&
       !isUrl &&
+      !isDoubleColon &&
+      !isUriScheme &&
+      !isHostPort &&
       !isClockOrRatio &&
       !/^\d{1,3}$/.test(candidateSpeaker) &&
       candidateSpeaker.split(/\s+/).length <= 5
@@ -103,20 +126,25 @@ function splitSpeakerAndText(
   return { speaker: "Speaker", text: clean };
 }
 
-function parseCueBodyEntries(bodyLines: readonly string[]): Array<{ speaker: string; text: string }> {
-  // If multiple lines carry separate <v Speaker> tags, preserve each speaker turn cleanly
-  const voiceLines = bodyLines.filter((l) => VTT_VOICE_TAG_RE.test(l));
-  if (voiceLines.length > 1) {
-    const out: Array<{ speaker: string; text: string }> = [];
-    for (const line of bodyLines) {
-      const parsed = splitSpeakerAndText(line);
-      if (parsed.text) out.push(parsed);
+function parseCueBodyEntries(
+  bodyLines: readonly string[],
+  mode: "vtt" | "srt",
+): Array<{ speaker: string; text: string }> {
+  // If multiple lines carry separate <v Speaker> tags in WebVTT, preserve each speaker turn cleanly
+  if (mode === "vtt") {
+    const voiceLines = bodyLines.filter((l) => VTT_VOICE_TAG_RE.test(normalizeCaptionText(l)));
+    if (voiceLines.length > 1) {
+      const out: Array<{ speaker: string; text: string }> = [];
+      for (const line of bodyLines) {
+        const parsed = splitSpeakerAndText(line, "vtt");
+        if (parsed.text) out.push(parsed);
+      }
+      return out;
     }
-    return out;
   }
   const joined = bodyLines.join(" ").trim();
   if (!joined) return [];
-  const parsed = splitSpeakerAndText(joined);
+  const parsed = splitSpeakerAndText(joined, mode);
   return parsed.text ? [parsed] : [];
 }
 
@@ -163,11 +191,15 @@ export function parseTranscriptText(
     };
   }
 
-  const isVttOrSrt =
+  const isVtt =
     /^WEBVTT(?:\s|$|-)/i.test(content) ||
+    /^[ \t]*\d+:\d{2}(?::\d{2})?\.\d{1,3}[ \t]*-->[ \t]*\d+:\d{2}/m.test(content);
+  const isVttOrSrt =
+    isVtt ||
     /^[ \t]*\d+:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?[ \t]*-->[ \t]*\d+:\d{2}/m.test(content);
 
   if (isVttOrSrt) {
+    const cueMode: "vtt" | "srt" = isVtt ? "vtt" : "srt";
     const blocks = content.split(/\r?\n[ \t]*\r?\n+/);
     for (const block of blocks) {
       const lines = block
@@ -186,7 +218,7 @@ export function parseTranscriptText(
       if (parsedSec === null) continue;
 
       const bodyLines = lines.slice(timeLineIdx + 1);
-      const parsedEntries = parseCueBodyEntries(bodyLines);
+      const parsedEntries = parseCueBodyEntries(bodyLines, cueMode);
       for (const { speaker, text } of parsedEntries) {
         utterances.push({
           id: createId("utt"),
@@ -235,7 +267,7 @@ export function parseTranscriptText(
         seqSec += 12;
       }
 
-      const { speaker, text } = splitSpeakerAndText(rest, false);
+      const { speaker, text } = splitSpeakerAndText(rest, "plain");
       if (!text) continue;
 
       utterances.push({
@@ -251,9 +283,17 @@ export function parseTranscriptText(
     }
   }
 
-  const participants = Array.from(new Set(utterances.map((u) => u.speaker)));
+  const participantMap = new Map<string, string>();
+  for (const u of utterances) {
+    const key = u.speaker.toLowerCase();
+    if (u.speaker && !participantMap.has(key)) participantMap.set(key, u.speaker);
+  }
+  const participants = Array.from(participantMap.values());
   const wordCount = utterances.reduce((sum, u) => sum + countWords(u.text), 0);
-  const maxRelSec = utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
+  const maxRelSec = utterances.reduce(
+    (m, u) => (Number.isFinite(u.relativeSec) ? Math.max(m, u.relativeSec) : m),
+    0,
+  );
 
   return {
     meeting: {

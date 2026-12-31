@@ -740,7 +740,10 @@ function renderSelectedMeeting(): void {
   // Metadata bar
   clearChildren(meetingMetaEl);
   const dateStr = formatIsoDate(meeting.startedAt);
-  const maxSec = utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
+  const maxSec = utterances.reduce(
+    (m, u) => (Number.isFinite(u.relativeSec) ? Math.max(m, u.relativeSec) : m),
+    0,
+  );
   const dur = formatDuration(meeting.startedAt, meeting.endedAt, maxSec);
   const totalWords = utterances.reduce((s, u) => s + countWords(u.text), 0);
   meetingMetaEl.appendChild(el("span", { text: getPlatformLabel(meeting.platform, currentLang) }));
@@ -1778,7 +1781,12 @@ function canReuseSavedByokKey(provider: ByokProvider, baseUrl: string): boolean 
   if (provider !== byokSettings.provider) return false;
   const savedOrigin = extractOriginPattern(byokSettings.baseUrl);
   const nextOrigin = extractOriginPattern(baseUrl);
-  return Boolean(savedOrigin && nextOrigin && savedOrigin === nextOrigin);
+  if (!savedOrigin || !nextOrigin || savedOrigin !== nextOrigin) return false;
+  try {
+    return new URL(byokSettings.baseUrl.trim()).origin === new URL(baseUrl.trim()).origin;
+  } catch {
+    return false;
+  }
 }
 
 function syncByokKeyStatus(): void {

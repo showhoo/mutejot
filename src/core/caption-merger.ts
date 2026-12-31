@@ -18,14 +18,21 @@ import {
 export const DEFAULT_MERGE_WINDOW_MS = 8_000;
 export const DEFAULT_OVERLAP_THRESHOLD = 0.55;
 
-const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF]/g;
+const ZERO_WIDTH_RE = /[\u200B\u200C\uFEFF]/g;
+const BOUNDARY_ZWJ_RE = /(?:^|(?<=\s))\u200D+|\u200D+(?=\s|$)/g;
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const CJK_CHAR_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]/g;
 const CJK_TEST_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]/;
 const PUNCT_RE = /[.,!?;:'"()[\]{}，。！？；：、“”‘’（）【】—–\-·…]/g;
 
 export function normalizeCaptionText(raw: string): string {
   if (!raw || typeof raw !== "string") return "";
-  return raw.replace(ZERO_WIDTH_RE, "").replace(/\s+/g, " ").trim();
+  return raw
+    .replace(LONE_SURROGATE_RE, "")
+    .replace(ZERO_WIDTH_RE, "")
+    .replace(BOUNDARY_ZWJ_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function stripPunctuationForCompare(text: string): string {
@@ -181,10 +188,7 @@ export class CaptionMerger {
         const ts = Number.isFinite(u.timestampMs) ? u.timestampMs : this.startedAt;
         this.lastUpdatedAtById.set(u.id, ts);
         this.updateWordCountFor(u.id, u.text);
-        if (u.speaker && !this.participantSet.has(u.speaker)) {
-          this.participantSet.add(u.speaker);
-          this.participantOrder.push(u.speaker);
-        }
+        this.recordParticipant(normalizeSpeakerName(u.speaker));
       }
     }
   }
@@ -197,9 +201,12 @@ export class CaptionMerger {
   }
 
   private recordParticipant(speaker: string): void {
-    if (speaker && !this.participantSet.has(speaker)) {
-      this.participantSet.add(speaker);
-      this.participantOrder.push(speaker);
+    const clean = speaker.trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!this.participantSet.has(key)) {
+      this.participantSet.add(key);
+      this.participantOrder.push(clean);
     }
   }
 

@@ -111,7 +111,8 @@ export function getTagLabel(tag: UtteranceTag, lang: UiLanguage): string {
     decision: { en: "Decision", zh: "决策" },
     question: { en: "Question", zh: "待确认" },
   };
-  return lang === "zh-CN" ? map[tag].zh : map[tag].en;
+  const entry = map[tag] ?? map.none;
+  return lang === "zh-CN" ? entry.zh : entry.en;
 }
 
 export function getTagIcon(tag: UtteranceTag): string {

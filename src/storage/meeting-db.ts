@@ -288,6 +288,12 @@ export function renameSpeakerInUtterances(
   newSpeaker: string,
 ): { utterances: UtteranceRecord[]; changed: UtteranceRecord[] } {
   const targetKey = normalizeSpeakerName(oldSpeaker).toLowerCase();
+  const hasTarget = utterances.some(
+    (u) => normalizeSpeakerName(u.speaker).toLowerCase() === targetKey,
+  );
+  if (!hasTarget) {
+    return { utterances: [...utterances], changed: [] };
+  }
   const cleanNext = normalizeSpeakerName(newSpeaker);
   const nextKey = cleanNext.toLowerCase();
   const changed: UtteranceRecord[] = [];
@@ -559,6 +565,9 @@ export function parseMeetingBackupJson(
     throw new Error("Backup file is empty");
   }
   const normalizedJson = rawJson.replace(/^\uFEFF/, "");
+  if (normalizedJson.length > maxBytes) {
+    throw new Error(`Backup file exceeds maximum allowed size (${maxBytes} bytes)`);
+  }
   const byteLen = new TextEncoder().encode(normalizedJson).byteLength;
   if (byteLen > maxBytes) {
     throw new Error(`Backup file exceeds maximum allowed size (${maxBytes} bytes)`);

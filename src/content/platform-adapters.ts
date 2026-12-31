@@ -95,7 +95,7 @@ function queryFirst(root: QueryableNode, selectors: readonly string[]): Queryabl
   for (const sel of selectors) {
     try {
       const found = root.querySelector(sel);
-      if (found) return found;
+      if (found && typeof found === "object") return found;
     } catch {
       // ignore unsupported selector
     }
@@ -106,7 +106,9 @@ function queryFirst(root: QueryableNode, selectors: readonly string[]): Queryabl
 function queryAllFirstMatch(root: QueryableNode, selectors: readonly string[]): QueryableNode[] {
   for (const sel of selectors) {
     try {
-      const list = Array.from(root.querySelectorAll(sel));
+      const list = Array.from(root.querySelectorAll(sel)).filter(
+        (node): node is QueryableNode => Boolean(node && typeof node === "object"),
+      );
       if (list.length > 0) return list;
     } catch {
       // ignore
@@ -116,8 +118,11 @@ function queryAllFirstMatch(root: QueryableNode, selectors: readonly string[]): 
 }
 
 function deduplicateNestedNodes(nodes: readonly QueryableNode[]): QueryableNode[] {
-  return nodes.filter(
-    (node) => !nodes.some((other) => other !== node && nodeContains(other, node)),
+  const unique = Array.from(
+    new Set(nodes.filter((node): node is QueryableNode => Boolean(node && typeof node === "object"))),
+  );
+  return unique.filter(
+    (node) => !unique.some((other) => other !== node && nodeContains(other, node)),
   );
 }
 
@@ -130,6 +135,16 @@ function parseColonCaption(raw: string): { speaker: string; text: string } {
     const sepSpace = m[3] ?? "";
     const candidateText = normalizeCaptionText(m[4]);
     const isUrl = candidateText.startsWith("//") || /^https?$/i.test(candidateSpeaker);
+    const isDoubleColon = colon === ":" && !sepSpace && candidateText.startsWith(":");
+    const isUriScheme =
+      colon === ":" &&
+      !sepSpace &&
+      /(?:^|\s)(?:https?|ftps?|wss?|mailto|tel|urn|data|file|about)$/i.test(candidateSpeaker);
+    const isHostPort =
+      colon === ":" &&
+      !sepSpace &&
+      /[A-Za-z0-9.-]$/.test(candidateSpeaker) &&
+      /^\d{2,5}(?:[/?#\s,.)]|$)/.test(candidateText);
     const isClockOrRatio =
       colon === ":" && !sepSpace && /\d$/.test(candidateSpeaker) && /^\d/.test(candidateText);
     const isNumericPrefix = /^\d{1,3}$/.test(candidateSpeaker);
@@ -137,6 +152,9 @@ function parseColonCaption(raw: string): { speaker: string; text: string } {
       candidateSpeaker &&
       candidateText &&
       !isUrl &&
+      !isDoubleColon &&
+      !isUriScheme &&
+      !isHostPort &&
       !isClockOrRatio &&
       !isNumericPrefix &&
       candidateSpeaker.split(/\s+/).length <= 5
@@ -199,7 +217,7 @@ function extractGoogleMeetCaptions(doc: DocumentLike): CaptionExtractionResult {
       const speakerAttr = block.getAttribute?.("data-sender-name") || speakerEl?.getAttribute?.("data-sender-name");
       const rawSpeaker = speakerAttr || speakerEl?.textContent || "";
 
-      const textEls = queryAllFirstMatch(block, MEET_TEXT_SELECTORS);
+      const textEls = deduplicateNestedNodes(queryAllFirstMatch(block, MEET_TEXT_SELECTORS));
       let rawText = "";
       if (textEls.length > 0) {
         rawText = textEls.map((n) => normalizeCaptionText(n.textContent || "")).filter(Boolean).join(" ");
@@ -301,8 +319,8 @@ function extractTeamsCaptions(doc: DocumentLike): CaptionExtractionResult {
     }
   } else {
     // Teams sometimes renders flat pairs of author + closed-caption-text directly
-    const textEls = queryAllFirstMatch(container, TEAMS_TEXT_SELECTORS);
-    const speakerEls = queryAllFirstMatch(container, TEAMS_SPEAKER_SELECTORS);
+    const textEls = deduplicateNestedNodes(queryAllFirstMatch(container, TEAMS_TEXT_SELECTORS));
+    const speakerEls = deduplicateNestedNodes(queryAllFirstMatch(container, TEAMS_SPEAKER_SELECTORS));
     for (let i = 0; i < textEls.length; i++) {
       const tNode = textEls[i]!;
       const text = normalizeCaptionText(tNode.textContent || "");

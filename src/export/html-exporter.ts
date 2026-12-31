@@ -156,13 +156,17 @@ export function exportInteractiveHtml(input: HtmlExportInput): string {
   const isZh = lang === "zh-CN";
   const analysis = analyzeMeetingOffline(utterances);
   const dateLabel = formatIsoDate(meeting.startedAt);
-  const maxRelSec = utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
+  const maxRelSec = utterances.reduce(
+    (m, u) => (Number.isFinite(u.relativeSec) ? Math.max(m, u.relativeSec) : m),
+    0,
+  );
   const durationLabel = formatDuration(meeting.startedAt, meeting.endedAt, maxRelSec);
   const platformLabel = getPlatformLabel(meeting.platform, lang);
   const speakerMap = new Map<string, string>();
   for (const u of utterances) {
-    const key = u.speaker.toLowerCase();
-    if (!speakerMap.has(key)) speakerMap.set(key, u.speaker);
+    const clean = String(u.speaker || "").trim();
+    const key = clean.toLowerCase();
+    if (key && !speakerMap.has(key)) speakerMap.set(key, clean);
   }
   const speakers = Array.from(speakerMap.values());
 
@@ -184,10 +188,11 @@ export function exportInteractiveHtml(input: HtmlExportInput): string {
         u.tag !== "none"
           ? `<span class="tag tag-${escapeHtml(u.tag)}">${escapeHtml(getTagIcon(u.tag))} ${escapeHtml(getTagLabel(u.tag, lang))}</span>`
           : "";
-      const searchBlob = `${u.speaker} ${u.text}`.toLowerCase();
+      const cleanSpeaker = String(u.speaker || "").trim();
+      const searchBlob = `${cleanSpeaker} ${u.text}`.toLowerCase();
       return [
-        `<article class="utt-card" data-speaker="${escapeHtml(u.speaker.toLowerCase())}" data-tag="${escapeHtml(u.tag)}" data-search="${escapeHtml(searchBlob)}">`,
-        `  <div class="utt-meta"><span class="ts">${escapeHtml(ts)}</span><strong class="spk">${escapeHtml(u.speaker)}</strong>${badgeHtml}</div>`,
+        `<article class="utt-card" data-speaker="${escapeHtml(cleanSpeaker.toLowerCase())}" data-tag="${escapeHtml(u.tag)}" data-search="${escapeHtml(searchBlob)}">`,
+        `  <div class="utt-meta"><span class="ts">${escapeHtml(ts)}</span><strong class="spk">${escapeHtml(cleanSpeaker)}</strong>${badgeHtml}</div>`,
         `  <p class="utt-text">${escapeHtml(u.text)}</p>`,
         `</article>`,
       ].join("\n");

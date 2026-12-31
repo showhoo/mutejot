@@ -43,7 +43,10 @@ export function exportMarkdown(input: MarkdownExportInput): string {
   const analysis = analyzeMeetingOffline(utterances);
   const dateIso = formatIsoTimestamp(meeting.startedAt);
   const dateOnly = formatIsoDate(meeting.startedAt);
-  const maxRelSec = utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
+  const maxRelSec = utterances.reduce(
+    (m, u) => (Number.isFinite(u.relativeSec) ? Math.max(m, u.relativeSec) : m),
+    0,
+  );
   const durationLabel = formatDuration(meeting.startedAt, meeting.endedAt, maxRelSec);
   const participantMap = new Map<string, string>();
   for (const rawName of [...meeting.participants, ...utterances.map((u) => u.speaker)]) {
@@ -104,7 +107,7 @@ export function exportMarkdown(input: MarkdownExportInput): string {
     );
     for (const s of analysis.speakerStats) {
       lines.push(
-        `| ${s.speaker.replace(/[\r\n]+/g, " ").replace(/\|/g, "/")} | ${s.utteranceCount} | ${s.wordCount} | ${s.sharePercent.toFixed(1)}% |`,
+        `| ${singleLineMd(s.speaker).replace(/\|/g, "/")} | ${s.utteranceCount} | ${s.wordCount} | ${s.sharePercent.toFixed(1)}% |`,
       );
     }
     lines.push("");

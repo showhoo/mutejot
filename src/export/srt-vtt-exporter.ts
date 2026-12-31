@@ -64,7 +64,7 @@ function computeCueTimings(
 function sanitizeSrtCueFragment(raw: string): string {
   return String(raw || "")
     .replace(/[\r\n]+/g, " ")
-    .replace(/-->/g, "->")
+    .replace(/-{2,}>/g, "->")
     .trim();
 }
 
@@ -105,7 +105,7 @@ export function exportSrt(utterances: readonly UtteranceRecord[]): string {
 export function exportVtt(utterances: readonly UtteranceRecord[], meetingTitle?: string): string {
   const safeTitle = String(meetingTitle || "")
     .replace(/[\r\n]+/g, " ")
-    .replace(/-->/g, "->")
+    .replace(/-{2,}>/g, "->")
     .trim();
   const header = safeTitle ? `WEBVTT - ${safeTitle}` : "WEBVTT";
 
@@ -119,7 +119,7 @@ export function exportVtt(utterances: readonly UtteranceRecord[], meetingTitle?:
     const { startMs, endMs } = timings[i]!;
     const safeSpeaker = String(u.speaker || "")
       .replace(/[\r\n]+/g, " ")
-      .replace(/-->/g, "->")
+      .replace(/-{2,}>/g, "->")
       .replace(/[<>&]/g, "")
       .trim();
     const safeText = escapeVttCueText(u.text);

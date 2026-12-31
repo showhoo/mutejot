@@ -568,12 +568,21 @@ function initCaptionObserver(): void {
 
   // On Zoom Web (`app.zoom.us/wc/*`), captions render inside same-origin `iframe#webclient`
   let iframeObserver: MutationObserver | null = null;
+  let observedIframeEl: HTMLIFrameElement | null = null;
   let observedIframeBody: HTMLElement | null = null;
+  const onZoomIframeLoad = () => {
+    if (!disposed) syncZoomIframeObserver();
+  };
 
   function syncZoomIframeObserver(): void {
     if (disposed || platform !== "zoom-web") return;
     try {
       const iframe = document.querySelector("#webclient") as HTMLIFrameElement | null;
+      if (iframe !== observedIframeEl) {
+        observedIframeEl?.removeEventListener("load", onZoomIframeLoad);
+        observedIframeEl = iframe;
+        observedIframeEl?.addEventListener("load", onZoomIframeLoad);
+      }
       const body = iframe?.contentDocument?.body ?? null;
       if (body && body !== observedIframeBody) {
         iframeObserver?.disconnect();
@@ -632,6 +641,8 @@ function initCaptionObserver(): void {
     observer.disconnect();
     iframeObserver?.disconnect();
     iframeObserver = null;
+    observedIframeEl?.removeEventListener("load", onZoomIframeLoad);
+    observedIframeEl = null;
     observedIframeBody = null;
     window.clearInterval(pollTimer);
     window.removeEventListener("popstate", onRouteEvent);

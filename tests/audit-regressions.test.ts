@@ -1841,4 +1841,41 @@ test("GitHub Benchmark Alignment: teams.cloud.microsoft, 2026 Teams redesign, Zo
     nodeKey: "zoom:1",
   });
   assert.equal(rRepeat.action, "ignored", "Tail-only repeat must NOT overwrite or duplicate");
+
+  // Short valid replies ("Friday", "好的") that happen to match prior tail word MUST NOT be dropped!
+  const shortReply = merger.ingest({
+    speaker: "DS",
+    text: "morning",
+    timestampMs: now + 2500,
+    nodeKey: "zoom:2",
+  });
+  assert.equal(shortReply.action, "appended", "Valid 1-word reply matching prior tail must NOT be dropped");
+
+  // Mixed CJK + ASCII rolling stitch preserves space before ASCII token and caps unbounded rolling length
+  assert.equal(
+    stitchRollingCaption("我们决定发布 v0.1", "决定发布 v0.1 release"),
+    "我们决定发布 v0.1 release",
+  );
+  assert.equal(
+    stitchRollingCaption("word ".repeat(350).trim(), "word word word extra"),
+    null,
+    "Rolling stitch must cap single utterance length so long monologues split cleanly",
+  );
+
+  // Generic Google Meet `div[role="region"][tabindex="0"]` WITHOUT caption blocks must NOT false-positive!
+  const emptyRegionDoc: DocumentLike = {
+    title: "Q4 Review - Google Meet",
+    textContent: "",
+    querySelector: (s) =>
+      s === 'div[role="region"][tabindex="0"]'
+        ? { textContent: "You joined the meeting", querySelector: () => null, querySelectorAll: () => [] }
+        : null,
+    querySelectorAll: (s) =>
+      s === 'div[role="region"][tabindex="0"]'
+        ? [{ textContent: "You joined the meeting", querySelector: () => null, querySelectorAll: () => [] }]
+        : [],
+  };
+  const emptyRegionRes = extractCaptionsFromDocument("google-meet", emptyRegionDoc);
+  assert.equal(emptyRegionRes.containerFound, false, "Non-caption generic region must NOT false-positive as CC container");
+  assert.equal(emptyRegionRes.captions.length, 0);
 });

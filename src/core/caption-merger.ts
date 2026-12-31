@@ -24,6 +24,9 @@ const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF
 const CJK_CHAR_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]/g;
 const CJK_TEST_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]/;
 const PUNCT_RE = /[.,!?;:'"()[\]{}，。！？；：、“”‘’（）【】—–\-·…]/g;
+const SINGLE_PUNCT_RE = /[.,!?;:'"()[\]{}，。！？；：、“”‘’（）【】—–\-·…]/;
+const MAX_ROLLING_UTTERANCE_CHARS = 1_500;
+const ROLLING_TAIL_WINDOW_CHARS = 400;
 
 export function normalizeCaptionText(raw: string): string {
   if (!raw || typeof raw !== "string") return "";
@@ -104,26 +107,43 @@ function tokenizeWordsWithOffsets(text: string): Array<{ norm: string; end: numb
   return tokens;
 }
 
+function isSubstantialTailRepeat(prevNorm: string, nextNorm: string): boolean {
+  if (!prevNorm || !nextNorm || nextNorm.length >= prevNorm.length) return false;
+  if (!prevNorm.endsWith(nextNorm)) return false;
+  // Never drop valid short 1–2 word replies ("Yes", "OK", "Friday", "好的") just because
+  // the prior utterance happened to end with that same word!
+  if (CJK_TEST_RE.test(nextNorm)) {
+    const cjkCount = (nextNorm.match(CJK_CHAR_RE) ?? []).length;
+    return cjkCount >= 4;
+  }
+  const words = nextNorm.split(/\s+/).filter(Boolean);
+  return words.length >= 3 && nextNorm.length >= 12;
+}
+
 /**
  * Stitches rolling subtitle overlays (e.g. Zoom `#live-transcription-subtitle`) where older words
  * drop off the front while new words arrive at the end:
  *   `"We decided to ship the v0.1 release"` + `"ship the v0.1 release on Friday"`
  *   -> `"We decided to ship the v0.1 release on Friday"`
+ * Bounds tail scanning to O(1) and caps single-utterance growth so long monologues split cleanly.
  * Returns `null` when no clean suffix-prefix rolling overlap exists.
  */
 export function stitchRollingCaption(prevText: string, nextText: string): string | null {
   const prev = normalizeCaptionText(prevText);
   const next = normalizeCaptionText(nextText);
   if (!prev || !next || prev === next) return null;
+  if (prev.length >= MAX_ROLLING_UTTERANCE_CHARS) return null;
 
-  const prevNorm = stripPunctuationForCompare(prev);
+  const prevTail =
+    prev.length > ROLLING_TAIL_WINDOW_CHARS ? prev.slice(-ROLLING_TAIL_WINDOW_CHARS) : prev;
+  const prevNorm = stripPunctuationForCompare(prevTail);
   const nextNorm = stripPunctuationForCompare(next);
   if (!prevNorm || !nextNorm || nextNorm.startsWith(prevNorm) || prevNorm.endsWith(nextNorm)) {
     return null;
   }
 
   // 1. Word-level suffix-prefix overlap for Latin / space-separated captions (k >= 3 words)
-  const ot = tokenizeWordsWithOffsets(prev);
+  const ot = tokenizeWordsWithOffsets(prevTail);
   const nt = tokenizeWordsWithOffsets(next);
   if (ot.length >= 3 && nt.length >= 3) {
     const maxK = Math.min(ot.length, nt.length);
@@ -143,20 +163,19 @@ export function stitchRollingCaption(prevText: string, nextText: string): string
     }
   }
 
-  // 2. Character-level suffix-prefix overlap for CJK rolling captions (k >= 4 CJK chars)
-  if (CJK_TEST_RE.test(prev) && CJK_TEST_RE.test(next)) {
+  // 2. Character-level suffix-prefix overlap for CJK rolling captions (k >= 4 chars)
+  if (CJK_TEST_RE.test(prevTail) && CJK_TEST_RE.test(next)) {
     const stripForCjk = (s: string) => {
       const chars: Array<{ ch: string; end: number }> = [];
       for (let i = 0; i < s.length; i++) {
         const ch = s[i]!;
-        if (!/\s/.test(ch) && !PUNCT_RE.test(ch)) {
+        if (!/\s/.test(ch) && !SINGLE_PUNCT_RE.test(ch)) {
           chars.push({ ch: ch.toLowerCase(), end: i + 1 });
         }
-        PUNCT_RE.lastIndex = 0;
       }
       return chars;
     };
-    const oc = stripForCjk(prev);
+    const oc = stripForCjk(prevTail);
     const nc = stripForCjk(next);
     const maxK = Math.min(oc.length, nc.length);
     for (let k = maxK; k >= 4; k--) {
@@ -169,9 +188,13 @@ export function stitchRollingCaption(prevText: string, nextText: string): string
       }
       if (!match) continue;
       if (k === nc.length) return null;
-      const suffix = next.slice(nc[k - 1]!.end).trimStart();
+      const rawSuffix = next.slice(nc[k - 1]!.end);
+      const suffix = rawSuffix.trimStart();
       if (!suffix) return null;
-      return `${prev}${suffix}`;
+      const needsSpace =
+        /^\s/.test(rawSuffix) &&
+        (/[A-Za-z0-9]$/.test(prev) || /^[A-Za-z0-9]/.test(suffix));
+      return needsSpace ? `${prev} ${suffix}` : `${prev}${suffix}`;
     }
   }
 
@@ -338,11 +361,11 @@ export class CaptionMerger {
             const prevNorm = stripPunctuationForCompare(candidate.text);
             const hasCjk = CJK_TEST_RE.test(prevNorm) || CJK_TEST_RE.test(nextNorm);
 
-            // Guard against stale truncated prefixes or tail-only repeats re-emitted on the same DOM node
+            // Guard against stale truncated prefixes or substantial rolling tail-only repeats
             if (
               prevNorm &&
               nextNorm &&
-              (prevNorm.endsWith(nextNorm) ||
+              (isSubstantialTailRepeat(prevNorm, nextNorm) ||
                 (prevNorm.startsWith(nextNorm) &&
                   (prevNorm.length - nextNorm.length > (hasCjk ? 1 : 4) ||
                     nextNorm.length < prevNorm.length * 0.85)))
@@ -403,11 +426,11 @@ export class CaptionMerger {
           return { action: "updated", utterance: { ...latest } };
         }
 
-        // Ignore stale truncated prefix or tail-only repeat re-emitted by virtualized/rolling DOM
+        // Ignore stale truncated prefix or substantial rolling tail-only repeat (never drop valid short replies!)
         if (
           prevNorm &&
           nextNorm &&
-          (prevNorm.endsWith(nextNorm) ||
+          (isSubstantialTailRepeat(prevNorm, nextNorm) ||
             (prevNorm.startsWith(nextNorm) &&
               (prevNorm.length - nextNorm.length > (hasCjk ? 1 : 4) ||
                 nextNorm.length < prevNorm.length * 0.85)))

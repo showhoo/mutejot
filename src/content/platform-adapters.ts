@@ -206,14 +206,17 @@ function parseColonCaption(raw: string): { speaker: string; text: string } {
 // ============================================================================
 // 1. Google Meet Adapter (aligned with TranscripTonic v3.4.5 & Sotto v0.5.2)
 // ============================================================================
-const MEET_CONTAINER_SELECTORS = [
+const MEET_STRICT_CONTAINER_SELECTORS = [
   '[role="region"][aria-label*="Caption" i]',
   '[role="region"][aria-label*="字幕"]',
   'div[jsname="dsyhDe"]',
   ".a4cQT",
   ".iOzk7",
   '[data-is-captions-container="true"]',
-  // Locale-independent fallbacks for non-EN/ZH Google Meet UIs
+];
+
+// Locale-independent fallbacks for non-EN/ZH Google Meet UIs — only accepted when containing real caption blocks
+const MEET_GENERIC_REGION_SELECTORS = [
   'div[role="region"][tabindex="0"]',
   'div[aria-live="polite"][jscontroller]',
 ];
@@ -246,7 +249,36 @@ const MEET_TEXT_SELECTORS = [
 ];
 
 function extractGoogleMeetCaptions(doc: DocumentLike): CaptionExtractionResult {
-  const container = queryFirst(doc, MEET_CONTAINER_SELECTORS);
+  let container = queryFirst(doc, MEET_STRICT_CONTAINER_SELECTORS);
+  let matchedGenericRegion = false;
+
+  if (!container) {
+    for (const sel of MEET_GENERIC_REGION_SELECTORS) {
+      let candidates: QueryableNode[] = [];
+      try {
+        const list = Array.from(doc.querySelectorAll(sel)).filter(
+          (n): n is QueryableNode => Boolean(n && typeof n === "object"),
+        );
+        if (list.length > 0) {
+          candidates = list;
+        } else {
+          const single = doc.querySelector(sel);
+          if (single && typeof single === "object") candidates = [single];
+        }
+      } catch {
+        candidates = [];
+      }
+      const withBlocks = candidates.find(
+        (cand) => queryAllFirstMatch(cand, MEET_BLOCK_SELECTORS).length > 0,
+      );
+      if (withBlocks) {
+        container = withBlocks;
+        matchedGenericRegion = true;
+        break;
+      }
+    }
+  }
+
   if (!container) {
     return { platform: "google-meet", containerFound: false, captions: [] };
   }
@@ -290,8 +322,8 @@ function extractGoogleMeetCaptions(doc: DocumentLike): CaptionExtractionResult {
         nodeKey: getStableNodeKey(block, "meet"),
       });
     }
-  } else {
-    // Fallback if Meet renders plain text directly inside region
+  } else if (!matchedGenericRegion) {
+    // Fallback if Meet renders plain text directly inside a confirmed caption region
     const fallbackText = normalizeCaptionText(container.textContent || "");
     if (fallbackText && !isSystemCaptionStatus(fallbackText)) {
       const parsed = parseColonCaption(fallbackText);

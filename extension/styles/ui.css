@@ -518,6 +518,8 @@ dialog p {
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   border: 1px solid var(--border-subtle);
 }
 
@@ -735,8 +737,14 @@ body.page-popup {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   margin-bottom: 8px;
+}
+
+#hub-note-text {
+  flex: 1 1 140px;
+  min-width: 0;
 }
 
 /* Sidebar Layout */
@@ -786,6 +794,7 @@ body.page-sidebar {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 4px;
 }
@@ -1215,10 +1224,25 @@ body.page-hub {
   }
 }
 
+@media (max-width: 360px) {
+  .page-sidebar .note-form-row {
+    flex-wrap: wrap;
+  }
+  .page-sidebar #sb-note-text {
+    flex: 1 1 100%;
+    order: -1;
+  }
+  .page-sidebar #sb-note-tag {
+    flex: 1 1 0;
+    width: auto !important;
+  }
+}
+
 @media (max-width: 720px) {
   body.page-hub {
     height: auto;
-    overflow: auto;
+    overflow-x: hidden;
+    overflow-y: auto;
   }
   .page-hub .topbar {
     flex-wrap: wrap;
@@ -1234,12 +1258,26 @@ body.page-hub {
     flex-wrap: wrap;
   }
   .hub-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+  }
+  .hub-shell > * {
+    min-width: 0;
+    max-width: 100%;
   }
   .hub-left,
   .hub-center {
     border-right: none;
     border-bottom: 1px solid var(--border-subtle);
+  }
+  .hub-left-actions {
+    flex-wrap: wrap;
+  }
+  .pane-head,
+  .pane-scroll,
+  .meeting-item {
+    min-width: 0;
+    max-width: 100%;
   }
   .hub-right {
     grid-column: auto;
@@ -1253,25 +1291,29 @@ body.page-hub {
     flex: 1 1 100% !important;
   }
   .hub-center .pane-head-row > select {
-    flex: 1 1 130px;
+    flex: 1 1 110px;
     width: auto !important;
+    min-width: 0;
   }
   #hub-note-form .note-form-row {
     flex-wrap: wrap;
   }
   #hub-note-text {
-    flex: 1 1 100%;
+    flex: 1 1 100% !important;
+    width: 100%;
     order: -1;
   }
   #hub-note-speaker {
-    flex: 1 1 120px;
-    width: auto !important;
-  }
-  #hub-note-tag {
     flex: 1 1 110px;
     width: auto !important;
+    min-width: 0;
+  }
+  #hub-note-tag {
+    flex: 1 1 100px;
+    width: auto !important;
+    min-width: 0;
   }
   .summary-controls {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }

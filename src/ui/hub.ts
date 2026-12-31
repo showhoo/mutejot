@@ -1014,6 +1014,17 @@ async function selectMeeting(
   const bundle = meetingId ? await getMeetingBundle(meetingId).catch(() => null) : null;
   if (seq !== refreshSeq) return;
   selectedBundle = bundle;
+  try {
+    const url = new URL(window.location.href);
+    if (meetingId && bundle) {
+      url.searchParams.set("meeting", meetingId);
+    } else {
+      url.searchParams.delete("meeting");
+    }
+    window.history.replaceState(null, "", url.toString());
+  } catch {
+    // ignore history restriction in synthetic test contexts
+  }
   renderMeetingList();
   renderSelectedMeeting();
 }
@@ -1065,9 +1076,10 @@ btnNew.addEventListener("click", async () => {
   };
   try {
     await putMeeting(meeting);
-    void sendRuntimeMessage({ type: "MUTEJOT_NOTIFY_UPDATE", reason: "state", meetingId: meeting.id });
+    selectedMeetingId = meeting.id;
     showToast(t(currentLang, "savedToast"));
     await refreshAll(meeting.id);
+    void sendRuntimeMessage({ type: "MUTEJOT_NOTIFY_UPDATE", reason: "state", meetingId: meeting.id });
     noteTextInput.focus();
   } catch (err) {
     showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
@@ -1087,9 +1099,10 @@ btnDemo.addEventListener("click", async () => {
   });
   try {
     await saveMeetingBundle(demo);
-    void sendRuntimeMessage({ type: "MUTEJOT_NOTIFY_UPDATE", reason: "state", meetingId: demo.meeting.id });
+    selectedMeetingId = demo.meeting.id;
     showToast(t(currentLang, "demoLoaded"));
     await refreshAll(demo.meeting.id);
+    void sendRuntimeMessage({ type: "MUTEJOT_NOTIFY_UPDATE", reason: "state", meetingId: demo.meeting.id });
   } catch (err) {
     showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
   }
@@ -1118,13 +1131,15 @@ fileImportInput.addEventListener("change", async () => {
       for (const b of importedBundles) {
         await saveMeetingBundle(b);
       }
+      const firstId = importedBundles[0]?.meeting.id ?? null;
+      if (firstId) selectedMeetingId = firstId;
+      showToast(`${t(currentLang, "importSuccess")} (${importedBundles.length})`);
+      await refreshAll(firstId);
       void sendRuntimeMessage({
         type: "MUTEJOT_NOTIFY_UPDATE",
         reason: "state",
-        meetingId: importedBundles[0]?.meeting.id,
+        meetingId: firstId ?? undefined,
       });
-      showToast(`${t(currentLang, "importSuccess")} (${importedBundles.length})`);
-      await refreshAll(importedBundles[0]?.meeting.id ?? null);
     } else {
       const cleanTitle = file.name.replace(/\.(?:srt|vtt|txt)$/i, "") || "Imported Transcript";
       const parsed = parseTranscriptText(raw, { title: cleanTitle, language: currentLang });
@@ -1137,13 +1152,14 @@ fileImportInput.addEventListener("change", async () => {
         utterances: parsed.utterances,
         summaries: [],
       });
+      selectedMeetingId = parsed.meeting.id;
+      showToast(t(currentLang, "importSuccess"));
+      await refreshAll(parsed.meeting.id);
       void sendRuntimeMessage({
         type: "MUTEJOT_NOTIFY_UPDATE",
         reason: "state",
         meetingId: parsed.meeting.id,
       });
-      showToast(t(currentLang, "importSuccess"));
-      await refreshAll(parsed.meeting.id);
     }
   } catch (err) {
     showToast(
@@ -1153,6 +1169,13 @@ fileImportInput.addEventListener("change", async () => {
     );
   } finally {
     fileImportInput.value = "";
+  }
+});
+
+titleInput.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && !ev.isComposing) {
+    ev.preventDefault();
+    titleInput.blur();
   }
 });
 
@@ -1325,15 +1348,20 @@ noteForm.addEventListener("submit", async (ev) => {
     );
     try {
       await putMeetingAndUtterance(meeting, utt);
+      selectedMeetingId = meeting.id;
+      const keepSpeaker = noteSpeakerInput.value;
+      const keepTag = noteTagSelect.value;
+      noteForm.reset();
+      noteSpeakerInput.value = keepSpeaker;
+      noteTagSelect.value = keepTag;
+      resetFormValidationState(noteForm);
+      showToast(t(currentLang, "savedToast"));
+      await refreshAll(meeting.id);
       void sendRuntimeMessage({
         type: "MUTEJOT_NOTIFY_UPDATE",
         reason: "caption",
         meetingId: meeting.id,
       });
-      noteTextInput.value = "";
-      resetFormValidationState(noteForm);
-      showToast(t(currentLang, "savedToast"));
-      await refreshAll(meeting.id);
     } catch (err) {
       showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
     }
@@ -1357,17 +1385,21 @@ noteForm.addEventListener("submit", async (ev) => {
     await putMeetingAndUtterance(nextMeeting, utt);
     selectedBundle.utterances = nextUtterances;
     selectedBundle.meeting = nextMeeting;
-    void sendRuntimeMessage({
-      type: "MUTEJOT_NOTIFY_UPDATE",
-      reason: "caption",
-      meetingId: nextMeeting.id,
-    });
-    noteTextInput.value = "";
+    const keepSpeaker = noteSpeakerInput.value;
+    const keepTag = noteTagSelect.value;
+    noteForm.reset();
+    noteSpeakerInput.value = keepSpeaker;
+    noteTagSelect.value = keepTag;
     resetFormValidationState(noteForm);
     meetings = meetings.map((m) => (m.id === nextMeeting.id ? { ...nextMeeting } : m));
     renderMeetingList();
     renderSelectedMeeting();
     showToast(t(currentLang, "savedToast"));
+    void sendRuntimeMessage({
+      type: "MUTEJOT_NOTIFY_UPDATE",
+      reason: "caption",
+      meetingId: nextMeeting.id,
+    });
   } catch (err) {
     showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
   }

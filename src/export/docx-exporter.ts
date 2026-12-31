@@ -217,9 +217,13 @@ function appendSummaryParagraphs(bodyParts: string[], markdown: string): void {
     if (!trimmed || trimmed === "---" || /^\|[\s:|-]+\|?$/.test(trimmed)) continue;
     // Skip raw pipe-delimited Markdown table rows (structured OOXML Speaker Table is rendered cleanly below)
     if (trimmed.startsWith("|") && trimmed.endsWith("|")) continue;
-    const hMatch = /^#{1,3}\s+(.+)$/.exec(trimmed);
+    const hMatch = /^#{1,4}\s+(.+)$/.exec(trimmed);
     if (hMatch) {
       bodyParts.push(paragraphXml(stripInlineMarkdownSyntax(hMatch[1]!), "Heading2"));
+      continue;
+    }
+    if (/^\d+\.\s+/.test(trimmed)) {
+      bodyParts.push(paragraphXml(stripInlineMarkdownSyntax(trimmed), "BulletItem"));
       continue;
     }
     if (/^[-*]\s+/.test(trimmed)) {

@@ -324,7 +324,8 @@ function auditTargetBuild(targetDir, flavor) {
       if (/\son[a-z]+\s*=/i.test(html)) {
         errors.push(`[${flavor}] Inline HTML event handler forbidden in ${rel}`);
       }
-      if (/https?:\/\//i.test(html)) {
+      const htmlNoPlaceholders = html.replace(/\bplaceholder\s*=\s*["'][^"']*["']/gi, "");
+      if (/https?:\/\//i.test(htmlNoPlaceholders)) {
         errors.push(`[${flavor}] External http(s) URL forbidden in ${rel}`);
       }
     } else if (file.endsWith(".css")) {

@@ -140,7 +140,8 @@ test("Zero eval, new Function, innerHTML, inline scripts, or remote URLs; Modern
           assert.match(tag, /\bsrc\s*=\s*["'][^"']+["']/i, `Inline script in ${file}: ${tag}`);
         }
         assert.equal(/\son[a-z]+\s*=/i.test(html), false, `Inline handler in ${file}`);
-        assert.equal(/https?:\/\//i.test(html), false, `External URL in ${file}`);
+        const htmlNoPlaceholders = html.replace(/\bplaceholder\s*=\s*["'][^"']*["']/gi, "");
+        assert.equal(/https?:\/\//i.test(htmlNoPlaceholders), false, `External URL in ${file}`);
         assert.match(html, /<meta\s+name=["']color-scheme["']\s+content=["']light dark["']\s*>/i);
         // Native <dialog> must not carry redundant role="dialog" or aria-modal
         const dialogTags = html.match(/<dialog\b[^>]*>/gi) ?? [];

@@ -6,6 +6,7 @@
  * and full timestamped transcript.
  */
 import { analyzeMeetingOffline } from "../ai/summarizer.js";
+import { stripControlChars } from "../shared/dom-safe.js";
 import { getPlatformLabel, getTagIcon, getTagLabel } from "../shared/i18n.js";
 import {
   formatDuration,
@@ -19,7 +20,7 @@ import {
 } from "../shared/types.js";
 
 function yamlEscape(val: string): string {
-  const safe = String(val || "").replace(/\r?\n/g, " ").trim();
+  const safe = stripControlChars(String(val || "")).replace(/\r?\n/g, " ").trim();
   return `"${safe.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 

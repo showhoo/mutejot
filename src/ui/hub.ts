@@ -13,7 +13,12 @@ import {
   generateOfflineSummary,
   testByokConnection,
 } from "../ai/summarizer.js";
-import { computeSpeakerStats, countWords } from "../core/caption-merger.js";
+import {
+  computeSpeakerStats,
+  countWords,
+  normalizeCaptionText,
+  normalizeSpeakerName,
+} from "../core/caption-merger.js";
 import { createSampleMeetingBundle, parseTranscriptText } from "../core/transcript-parser.js";
 import { buildMeetingDocx } from "../export/docx-exporter.js";
 import { exportInteractiveHtml } from "../export/html-exporter.js";
@@ -31,6 +36,7 @@ import {
   getPlatformLabel,
   getTagIcon,
   getTagLabel,
+  getTemplateLabel,
   SUMMARY_TEMPLATES,
   t,
 } from "../shared/i18n.js";
@@ -51,6 +57,7 @@ import {
   loadByokSettings,
   loadLanguagePreference,
   loadThemePreference,
+  normalizeByokBaseUrl,
   requestOriginPermissionSync,
   resetFormValidationState,
   saveByokSettings,
@@ -81,16 +88,21 @@ import {
 } from "../shared/types.js";
 import {
   deleteMeetingCascade,
+  deleteUtteranceAndUpdateMeeting,
   filterMeetings,
   filterUtterances,
   getMeetingBundle,
   isQuotaExceededError,
   listMeetings,
+  MAX_BACKUP_JSON_BYTES,
   parseMeetingBackupJson,
   putMeeting,
   putMeetingAndUtterance,
+  putMeetingAndUtterances,
   putSummary,
   putUtterance,
+  recomputeMeetingMetadata,
+  renameSpeakerInUtterances,
   saveMeetingBundle,
   serializeMeetingBackup,
 } from "../storage/meeting-db.js";
@@ -116,6 +128,9 @@ let activeTestController: AbortController | null = null;
 let isTestingConnection = false;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let refreshSeq = 0;
+let editingUtteranceId: string | null = null;
+let pendingBroadcastRefresh = false;
+let renamingSpeakerOld = "";
 
 // DOM References
 const brandTitle = document.getElementById("hub-brand-title")!;
@@ -140,6 +155,9 @@ const meetingMetaEl = document.getElementById("hub-meeting-meta")!;
 const uttSearchInput = document.getElementById("hub-utt-search") as HTMLInputElement;
 const speakerFilterSelect = document.getElementById("hub-speaker-filter") as HTMLSelectElement;
 const tagFilterSelect = document.getElementById("hub-tag-filter") as HTMLSelectElement;
+const filterStatusBar = document.getElementById("hub-filter-status")!;
+const filterCountEl = document.getElementById("hub-filter-count")!;
+const btnClearFilters = document.getElementById("hub-btn-clear-filters") as HTMLButtonElement;
 const transcriptListEl = document.getElementById("hub-transcript-list")!;
 
 const noteForm = document.getElementById("hub-note-form") as HTMLFormElement;
@@ -162,7 +180,13 @@ const sumModeSelect = document.getElementById("sum-mode") as HTMLSelectElement;
 const sumTemplateSelect = document.getElementById("sum-template") as HTMLSelectElement;
 const btnGenerate = document.getElementById("sum-generate") as HTMLButtonElement;
 const btnCancelGenerate = document.getElementById("sum-cancel") as HTMLButtonElement;
+const sumByokHint = document.getElementById("sum-byok-hint")!;
+const sumByokHintText = document.getElementById("sum-byok-hint-text")!;
+const btnSumByokOpen = document.getElementById("sum-byok-open-btn") as HTMLButtonElement;
 const speakerStatsEl = document.getElementById("hub-speaker-stats")!;
+const summaryHeaderBar = document.getElementById("hub-summary-header")!;
+const summaryMetaBadge = document.getElementById("hub-summary-meta")!;
+const btnCopySummary = document.getElementById("exp-copy-summary") as HTMLButtonElement;
 const summaryOutputEl = document.getElementById("hub-summary-output")!;
 
 const dlgDelete = document.getElementById("dlg-delete") as HTMLDialogElement;
@@ -193,7 +217,25 @@ const btnByokTest = document.getElementById("btn-byok-test") as HTMLButtonElemen
 const dlgByokCancel = document.getElementById("dlg-byok-cancel") as HTMLButtonElement;
 const dlgByokSave = document.getElementById("dlg-byok-save") as HTMLButtonElement;
 
+const dlgRename = document.getElementById("dlg-rename-speaker") as HTMLDialogElement;
+const dlgRenameTitle = document.getElementById("dlg-rename-title")!;
+const dlgRenameBody = document.getElementById("dlg-rename-body")!;
+const renameForm = document.getElementById("rename-speaker-form") as HTMLFormElement;
+const lblRenameSpeaker = document.getElementById("lbl-rename-speaker")!;
+const renameSpeakerInput = document.getElementById("rename-speaker-input") as HTMLInputElement;
+const errRenameSpeaker = document.getElementById("err-rename-speaker")!;
+const dlgRenameCancel = document.getElementById("dlg-rename-cancel") as HTMLButtonElement;
+const dlgRenameSave = document.getElementById("dlg-rename-save") as HTMLButtonElement;
+
 const toastEl = document.getElementById("hub-toast")!;
+
+function hideToast(): void {
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  toastEl.hidden = true;
+}
 
 function showToast(msg: string): void {
   toastEl.textContent = msg;
@@ -201,7 +243,34 @@ function showToast(msg: string): void {
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     toastEl.hidden = true;
+    toastTimer = null;
   }, 2800);
+}
+
+function isByokConfigured(settings: ByokSettings = byokSettings): boolean {
+  const origin = extractOriginPattern(settings.baseUrl);
+  if (!origin) return false;
+  if (settings.provider === "ollama") return true;
+  return Boolean(settings.apiKey.trim());
+}
+
+function renderByokInlineHint(): void {
+  if (summaryMode !== "byok") {
+    sumByokHint.hidden = true;
+    return;
+  }
+  const configured = isByokConfigured(byokSettings);
+  sumByokHint.hidden = false;
+  sumByokHint.className = configured ? "byok-inline-hint" : "byok-inline-hint is-missing";
+  if (configured) {
+    const providerLabel = byokSettings.provider.toUpperCase();
+    sumByokHintText.textContent = t(currentLang, "byokStatusConfigured")
+      .replace("{provider}", providerLabel)
+      .replace("{model}", byokSettings.model);
+  } else {
+    sumByokHintText.textContent = t(currentLang, "byokStatusMissing");
+  }
+  btnSumByokOpen.textContent = t(currentLang, "byokOpenSettings");
 }
 
 function populateTemplateSelect(): void {
@@ -274,6 +343,10 @@ function localizeSelectOptions(): void {
   }
 
   // 5. Accessible labels on remaining selects & inputs
+  meetingSearchInput.setAttribute("aria-label", t(currentLang, "ariaSearchMeetings"));
+  uttSearchInput.setAttribute("aria-label", t(currentLang, "ariaSearchTranscript"));
+  noteSpeakerInput.setAttribute("aria-label", t(currentLang, "ariaNoteSpeaker"));
+  noteTextInput.setAttribute("aria-label", t(currentLang, "ariaNoteText"));
   speakerFilterSelect.setAttribute("aria-label", t(currentLang, "ariaFilterSpeaker"));
   sumModeSelect.setAttribute("aria-label", t(currentLang, "ariaSummaryEngine"));
   sumTemplateSelect.setAttribute("aria-label", t(currentLang, "ariaSummaryTemplate"));
@@ -298,6 +371,7 @@ function applyLocalizedLabels(): void {
   titleInput.placeholder = t(currentLang, "meetingTitlePlaceholder");
   btnDelete.textContent = t(currentLang, "deleteMeeting");
   uttSearchInput.placeholder = t(currentLang, "searchTranscript");
+  btnClearFilters.textContent = t(currentLang, "clearFilters");
   noteSpeakerInput.placeholder = t(currentLang, "addNoteSpeakerPlaceholder");
   noteTextInput.placeholder = t(currentLang, "addNoteTextPlaceholder");
   noteSubmitBtn.textContent = t(currentLang, "addNoteBtn");
@@ -305,6 +379,7 @@ function applyLocalizedLabels(): void {
 
   exportLabelEl.textContent = t(currentLang, "exportBarLabel");
   btnCopyMd.textContent = t(currentLang, "copyMarkdown");
+  btnCopySummary.textContent = t(currentLang, "copySummary");
   btnExpMd.textContent = t(currentLang, "exportMd");
   btnExpDocx.textContent = t(currentLang, "exportDocx");
   btnExpSrt.textContent = t(currentLang, "exportSrt");
@@ -343,9 +418,16 @@ function applyLocalizedLabels(): void {
   dlgByokCancel.textContent = t(currentLang, "cancel");
   dlgByokSave.textContent = t(currentLang, "saveSettings");
 
+  dlgRenameTitle.textContent = t(currentLang, "renameSpeakerTitle");
+  lblRenameSpeaker.textContent = t(currentLang, "renameSpeakerLabel");
+  errRenameSpeaker.textContent = t(currentLang, "renameSpeakerError");
+  dlgRenameCancel.textContent = t(currentLang, "cancel");
+  dlgRenameSave.textContent = t(currentLang, "renameSpeakerBtn");
+
   localizeSelectOptions();
   populateTemplateSelect();
   syncByokKeyStatus();
+  renderByokInlineHint();
 }
 
 function renderLiveBadge(): void {
@@ -361,6 +443,35 @@ function renderLiveBadge(): void {
   }
 }
 
+function clearMeetingFilters(): void {
+  meetingSearchQuery = "";
+  platformFilter = "all";
+  meetingSearchInput.value = "";
+  platformFilterSelect.value = "all";
+  renderMeetingList();
+}
+
+function clearTranscriptFilters(): void {
+  uttSearchQuery = "";
+  speakerFilter = "all";
+  tagFilter = "all";
+  uttSearchInput.value = "";
+  speakerFilterSelect.value = "all";
+  tagFilterSelect.value = "all";
+  renderSelectedMeeting();
+}
+
+function hasActiveTranscriptFilters(): boolean {
+  return Boolean(uttSearchQuery.trim() || speakerFilter !== "all" || tagFilter !== "all");
+}
+
+function flushPendingRefreshIfIdle(): void {
+  if (!editingUtteranceId && pendingBroadcastRefresh) {
+    pendingBroadcastRefresh = false;
+    void refreshAll(selectedMeetingId, { preserveFilters: true });
+  }
+}
+
 function renderMeetingList(): void {
   clearChildren(meetingListEl);
   const filtered = filterMeetings(meetings, {
@@ -369,20 +480,43 @@ function renderMeetingList(): void {
   });
 
   if (filtered.length === 0) {
-    meetingListEl.appendChild(
-      el("div", { className: "empty-state", text: t(currentLang, "noMeetings") }),
-    );
+    const hasFilter = Boolean(meetingSearchQuery.trim() || platformFilter !== "all");
+    if (meetings.length > 0 && hasFilter) {
+      meetingListEl.appendChild(
+        el(
+          "div",
+          { className: "empty-state" },
+          el("p", { text: t(currentLang, "noMatchingMeetings") }),
+          el(
+            "div",
+            { className: "empty-state-actions" },
+            el("button", {
+              type: "button",
+              className: "btn btn-sm",
+              text: t(currentLang, "clearFilters"),
+              on: { click: clearMeetingFilters },
+            }),
+          ),
+        ),
+      );
+    } else {
+      meetingListEl.appendChild(
+        el("div", { className: "empty-state", text: t(currentLang, "noMeetings") }),
+      );
+    }
     return;
   }
 
   for (const m of filtered) {
     const dateStr = formatIsoDate(m.startedAt);
     const dur = formatDuration(m.startedAt, m.endedAt);
+    const isActive = m.id === selectedMeetingId;
     const item = el(
       "button",
       {
         type: "button",
-        className: m.id === selectedMeetingId ? "meeting-item active" : "meeting-item",
+        className: isActive ? "meeting-item active" : "meeting-item",
+        aria: isActive ? { current: "true" } : undefined,
         on: {
           click: () => {
             void selectMeeting(m.id);
@@ -399,6 +533,94 @@ function renderMeetingList(): void {
     );
     meetingListEl.appendChild(item);
   }
+}
+
+async function copyUtteranceLine(u: UtteranceRecord): Promise<void> {
+  const formatted = `[${formatRelativeTime(u.relativeSec)}] ${u.speaker}: ${u.text}`;
+  const ok = await copyTextToClipboard(formatted);
+  showToast(ok ? t(currentLang, "copiedLine") : t(currentLang, "clipboardUnavailable"));
+}
+
+async function deleteUtteranceLine(u: UtteranceRecord): Promise<void> {
+  if (!selectedBundle) return;
+  const nextUtterances = selectedBundle.utterances.filter((item) => item.id !== u.id);
+  const nextMeeting = recomputeMeetingMetadata(selectedBundle.meeting, nextUtterances);
+  try {
+    await deleteUtteranceAndUpdateMeeting(nextMeeting, u.id);
+    selectedBundle.utterances = nextUtterances;
+    selectedBundle.meeting = nextMeeting;
+    if (editingUtteranceId === u.id) {
+      editingUtteranceId = null;
+    }
+    meetings = meetings.map((m) => (m.id === nextMeeting.id ? { ...nextMeeting } : m));
+    void sendRuntimeMessage({
+      type: "MUTEJOT_NOTIFY_UPDATE",
+      reason: "delete",
+      meetingId: nextMeeting.id,
+      utteranceId: u.id,
+    });
+    renderMeetingList();
+    renderSelectedMeeting();
+    showToast(t(currentLang, "lineDeleted"));
+    flushPendingRefreshIfIdle();
+  } catch (err) {
+    showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+  }
+}
+
+async function saveEditedUtterance(
+  u: UtteranceRecord,
+  nextSpeakerRaw: string,
+  nextTextRaw: string,
+): Promise<boolean> {
+  if (!selectedBundle) return false;
+  const cleanText = normalizeCaptionText(nextTextRaw);
+  if (!cleanText) {
+    showToast(t(currentLang, "editLineEmptyError"));
+    return false;
+  }
+  const cleanSpeaker = normalizeSpeakerName(nextSpeakerRaw || u.speaker);
+  const updated: UtteranceRecord = { ...u, speaker: cleanSpeaker, text: cleanText };
+  const nextUtterances = selectedBundle.utterances.map((item) =>
+    item.id === u.id ? updated : item,
+  );
+  const nextMeeting = recomputeMeetingMetadata(selectedBundle.meeting, nextUtterances);
+  try {
+    await putMeetingAndUtterance(nextMeeting, updated);
+    selectedBundle.utterances = nextUtterances;
+    selectedBundle.meeting = nextMeeting;
+    editingUtteranceId = null;
+    meetings = meetings.map((m) => (m.id === nextMeeting.id ? { ...nextMeeting } : m));
+    void sendRuntimeMessage({
+      type: "MUTEJOT_NOTIFY_UPDATE",
+      reason: "edit",
+      meetingId: nextMeeting.id,
+      utteranceId: u.id,
+    });
+    renderMeetingList();
+    renderSelectedMeeting();
+    showToast(t(currentLang, "savedToast"));
+    flushPendingRefreshIfIdle();
+    return true;
+  } catch (err) {
+    showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+    return false;
+  }
+}
+
+function openRenameSpeakerDialog(speakerName: string): void {
+  if (!selectedBundle) return;
+  renamingSpeakerOld = speakerName;
+  resetFormValidationState(renameForm);
+  dlgRenameTitle.textContent = t(currentLang, "renameSpeakerTitle");
+  dlgRenameBody.textContent = t(currentLang, "renameSpeakerBody").replace("{name}", speakerName);
+  lblRenameSpeaker.textContent = t(currentLang, "renameSpeakerLabel");
+  errRenameSpeaker.textContent = t(currentLang, "renameSpeakerError");
+  renameSpeakerInput.value = speakerName;
+  dlgRename.returnValue = "";
+  hideToast();
+  dlgRename.showModal();
+  renameSpeakerInput.select();
 }
 
 async function toggleUtteranceTag(u: UtteranceRecord, tag: Exclude<UtteranceTag, "none">): Promise<void> {
@@ -427,6 +649,9 @@ function renderSelectedMeeting(): void {
   const hasBundle = Boolean(selectedBundle);
   titleInput.disabled = !hasBundle;
   btnDelete.disabled = !hasBundle;
+  uttSearchInput.disabled = !hasBundle;
+  speakerFilterSelect.disabled = !hasBundle;
+  tagFilterSelect.disabled = !hasBundle;
   btnCopyMd.disabled = !hasBundle;
   btnExpMd.disabled = !hasBundle;
   btnExpDocx.disabled = !hasBundle;
@@ -434,10 +659,15 @@ function renderSelectedMeeting(): void {
   btnExpVtt.disabled = !hasBundle;
   btnExpHtml.disabled = !hasBundle;
   btnExpBackup.disabled = !hasBundle;
+  sumModeSelect.disabled = !hasBundle;
+  sumTemplateSelect.disabled = !hasBundle;
   btnGenerate.disabled = !hasBundle || isGenerating;
+  renderByokInlineHint();
 
   if (!selectedBundle) {
     titleInput.value = "";
+    filterStatusBar.hidden = true;
+    summaryHeaderBar.hidden = true;
     clearChildren(meetingMetaEl);
     clearChildren(transcriptListEl);
     clearChildren(speakerStatsEl);
@@ -448,6 +678,28 @@ function renderSelectedMeeting(): void {
         { className: "empty-state" },
         el("h3", { text: t(currentLang, "hubWelcomeTitle") }),
         el("p", { text: t(currentLang, "hubWelcomeBody") }),
+        el(
+          "div",
+          { className: "empty-state-actions" },
+          el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            text: t(currentLang, "loadDemoFull"),
+            on: { click: () => btnDemo.click() },
+          }),
+          el("button", {
+            type: "button",
+            className: "btn",
+            text: t(currentLang, "importTranscriptFull"),
+            on: { click: () => btnImport.click() },
+          }),
+          el("button", {
+            type: "button",
+            className: "btn",
+            text: t(currentLang, "newManualMeeting"),
+            on: { click: () => btnNew.click() },
+          }),
+        ),
       ),
     );
     summaryOutputEl.appendChild(
@@ -487,7 +739,7 @@ function renderSelectedMeeting(): void {
     speakerFilter = "all";
   }
 
-  // Transcript cards
+  // Transcript cards + Filter feedback
   clearChildren(transcriptListEl);
   const visibleUtterances = filterUtterances(utterances, {
     query: uttSearchQuery,
@@ -495,10 +747,38 @@ function renderSelectedMeeting(): void {
     tag: tagFilter,
   });
 
+  const filtersOn = hasActiveTranscriptFilters();
+  filterStatusBar.hidden = !(filtersOn && utterances.length > 0);
+  if (filtersOn && utterances.length > 0) {
+    filterCountEl.textContent = t(currentLang, "showingFilteredLines")
+      .replace("{shown}", String(visibleUtterances.length))
+      .replace("{total}", String(utterances.length));
+  }
+
   if (visibleUtterances.length === 0) {
-    transcriptListEl.appendChild(
-      el("div", { className: "empty-state", text: t(currentLang, "noUtterancesYet") }),
-    );
+    if (utterances.length > 0 && filtersOn) {
+      transcriptListEl.appendChild(
+        el(
+          "div",
+          { className: "empty-state" },
+          el("p", { text: t(currentLang, "noMatchingCaptions") }),
+          el(
+            "div",
+            { className: "empty-state-actions" },
+            el("button", {
+              type: "button",
+              className: "btn btn-sm",
+              text: t(currentLang, "clearFilters"),
+              on: { click: clearTranscriptFilters },
+            }),
+          ),
+        ),
+      );
+    } else {
+      transcriptListEl.appendChild(
+        el("div", { className: "empty-state", text: t(currentLang, "noUtterancesYet") }),
+      );
+    }
   } else {
     for (const u of visibleUtterances) {
       const tagSpecs: Array<{ tag: Exclude<UtteranceTag, "none">; icon: string }> = [
@@ -507,9 +787,79 @@ function renderSelectedMeeting(): void {
         { tag: "decision", icon: "📌" },
         { tag: "question", icon: "❓" },
       ];
+      const isEditing = editingUtteranceId === u.id;
+
+      let bodyNode: HTMLElement;
+      if (isEditing) {
+        const spkEditInput = el("input", {
+          type: "text",
+          className: "input",
+          value: u.speaker,
+          maxLength: 80,
+          aria: { label: t(currentLang, "ariaNoteSpeaker") },
+        });
+        const textEditArea = el("textarea", {
+          className: "textarea",
+          rows: 2,
+          value: u.text,
+          maxLength: 4000,
+          aria: { label: t(currentLang, "ariaNoteText") },
+        });
+        const onEditKeydown = (ev: KeyboardEvent) => {
+          if (ev.isComposing) return;
+          if (ev.key === "Escape") {
+            ev.preventDefault();
+            editingUtteranceId = null;
+            renderSelectedMeeting();
+            flushPendingRefreshIfIdle();
+          } else if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
+            ev.preventDefault();
+            void saveEditedUtterance(u, spkEditInput.value, textEditArea.value);
+          }
+        };
+        spkEditInput.addEventListener("keydown", onEditKeydown);
+        textEditArea.addEventListener("keydown", onEditKeydown);
+
+        bodyNode = el(
+          "div",
+          { className: "utt-edit-box" },
+          spkEditInput,
+          textEditArea,
+          el(
+            "div",
+            { className: "utt-edit-actions" },
+            el("button", {
+              type: "button",
+              className: "btn btn-sm",
+              text: t(currentLang, "cancel"),
+              on: {
+                click: () => {
+                  editingUtteranceId = null;
+                  renderSelectedMeeting();
+                  flushPendingRefreshIfIdle();
+                },
+              },
+            }),
+            el("button", {
+              type: "button",
+              className: "btn btn-primary btn-sm",
+              text: t(currentLang, "saveEdit"),
+              on: {
+                click: () => {
+                  void saveEditedUtterance(u, spkEditInput.value, textEditArea.value);
+                },
+              },
+            }),
+          ),
+        );
+        queueMicrotask(() => textEditArea.focus());
+      } else {
+        bodyNode = el("p", { className: "utterance-text", text: u.text });
+      }
+
       const card = el(
         "article",
-        { className: "utterance-card" },
+        { className: "utterance-card", dataset: { uttId: u.id } },
         el(
           "div",
           { className: "utterance-head" },
@@ -517,7 +867,14 @@ function renderSelectedMeeting(): void {
             "div",
             { className: "utterance-meta" },
             el("span", { className: "ts-chip", text: formatRelativeTime(u.relativeSec) }),
-            el("span", { className: "speaker-name", text: u.speaker }),
+            el("button", {
+              type: "button",
+              className: "speaker-name-btn",
+              text: u.speaker,
+              title: `${t(currentLang, "renameSpeakerAction")}: ${u.speaker}`,
+              aria: { label: `${t(currentLang, "renameSpeakerAction")}: ${u.speaker}` },
+              on: { click: () => openRenameSpeakerDialog(u.speaker) },
+            }),
             u.tag !== "none"
               ? el("span", {
                   className: `tag-pill tag-${u.tag}`,
@@ -538,15 +895,49 @@ function renderSelectedMeeting(): void {
                 on: { click: () => void toggleUtteranceTag(u, tag) },
               }),
             ),
+            el("span", { className: "utterance-action-sep", aria: { hidden: true } }),
+            el("button", {
+              type: "button",
+              className: "tag-icon-btn",
+              text: "📋",
+              title: t(currentLang, "copyLine"),
+              dataset: { action: "copy" },
+              aria: { label: t(currentLang, "copyLine") },
+              on: { click: () => void copyUtteranceLine(u) },
+            }),
+            el("button", {
+              type: "button",
+              className: "tag-icon-btn",
+              text: "✎",
+              title: t(currentLang, "editLine"),
+              dataset: { action: "edit" },
+              aria: { label: t(currentLang, "editLine"), pressed: isEditing },
+              on: {
+                click: () => {
+                  editingUtteranceId = isEditing ? null : u.id;
+                  renderSelectedMeeting();
+                  if (!editingUtteranceId) flushPendingRefreshIfIdle();
+                },
+              },
+            }),
+            el("button", {
+              type: "button",
+              className: "tag-icon-btn is-danger",
+              text: "🗑",
+              title: t(currentLang, "deleteLine"),
+              dataset: { action: "delete" },
+              aria: { label: t(currentLang, "deleteLine") },
+              on: { click: () => void deleteUtteranceLine(u) },
+            }),
           ),
         ),
-        el("p", { className: "utterance-text", text: u.text }),
+        bodyNode,
       );
       transcriptListEl.appendChild(card);
     }
   }
 
-  // Speaker share bars
+  // Speaker share bars (with quick batch rename button per speaker)
   clearChildren(speakerStatsEl);
   const stats = computeSpeakerStats(utterances);
   if (stats.length > 0) {
@@ -561,7 +952,19 @@ function renderSelectedMeeting(): void {
           el(
             "div",
             { className: "speaker-bar-meta" },
-            el("span", { text: s.speaker }),
+            el(
+              "span",
+              { className: "speaker-bar-meta-left" },
+              el("span", { text: s.speaker }),
+              el("button", {
+                type: "button",
+                className: "speaker-rename-chip",
+                text: "✎",
+                title: `${t(currentLang, "renameSpeakerAction")}: ${s.speaker}`,
+                aria: { label: `${t(currentLang, "renameSpeakerAction")}: ${s.speaker}` },
+                on: { click: () => openRenameSpeakerDialog(s.speaker) },
+              }),
+            ),
             el("span", { text: `${s.sharePercent.toFixed(1)}% · ${s.wordCount} ${t(currentLang, "wordsUnit")}` }),
           ),
           el("div", { className: "speaker-bar-track" }, fill),
@@ -570,25 +973,43 @@ function renderSelectedMeeting(): void {
     }
   }
 
-  // Latest summary output
+  // Latest summary output + Copy Summary header
   clearChildren(summaryOutputEl);
   const latestSummary = summaries[0];
   if (latestSummary) {
+    summaryHeaderBar.hidden = false;
+    const engineLabel =
+      latestSummary.provider === "offline"
+        ? t(currentLang, "modeOffline")
+        : `${latestSummary.provider.toUpperCase()}${latestSummary.model ? ` · ${latestSummary.model}` : ""}`;
+    summaryMetaBadge.textContent = `${engineLabel} · ${getTemplateLabel(latestSummary.templateId, currentLang)}`;
+    btnCopySummary.disabled = false;
     summaryOutputEl.appendChild(renderMarkdownToFragment(latestSummary.markdown));
   } else {
+    summaryHeaderBar.hidden = true;
+    btnCopySummary.disabled = true;
     summaryOutputEl.appendChild(
       el("div", { className: "empty-state", text: t(currentLang, "noSummaryYet") }),
     );
   }
 }
 
-async function selectMeeting(meetingId: string | null, seq = ++refreshSeq): Promise<void> {
+async function selectMeeting(
+  meetingId: string | null,
+  options: { preserveFilters?: boolean; seq?: number } = {},
+): Promise<void> {
+  const seq = options.seq ?? ++refreshSeq;
+  const switchingMeeting = meetingId !== selectedMeetingId;
   selectedMeetingId = meetingId;
-  speakerFilter = "all";
-  tagFilter = "all";
-  uttSearchQuery = "";
-  uttSearchInput.value = "";
-  tagFilterSelect.value = "all";
+
+  if (switchingMeeting || !options.preserveFilters) {
+    editingUtteranceId = null;
+    speakerFilter = "all";
+    tagFilter = "all";
+    uttSearchQuery = "";
+    uttSearchInput.value = "";
+    tagFilterSelect.value = "all";
+  }
 
   const bundle = meetingId ? await getMeetingBundle(meetingId).catch(() => null) : null;
   if (seq !== refreshSeq) return;
@@ -597,7 +1018,10 @@ async function selectMeeting(meetingId: string | null, seq = ++refreshSeq): Prom
   renderSelectedMeeting();
 }
 
-async function refreshAll(preferredMeetingId?: string | null): Promise<void> {
+async function refreshAll(
+  preferredMeetingId?: string | null,
+  options: { preserveFilters?: boolean } = {},
+): Promise<void> {
   const seq = ++refreshSeq;
   const [stateRes, list] = await Promise.all([
     sendRuntimeMessage({ type: "MUTEJOT_GET_ACTIVE_STATE" }).catch(() => ({ ok: false, state: undefined })),
@@ -614,7 +1038,10 @@ async function refreshAll(preferredMeetingId?: string | null): Promise<void> {
       ? selectedMeetingId
       : meetings[0]?.id ?? null);
 
-  await selectMeeting(targetId, seq);
+  await selectMeeting(targetId, {
+    preserveFilters: Boolean(options.preserveFilters && targetId === selectedMeetingId),
+    seq,
+  });
 }
 
 // ============================================================================
@@ -677,9 +1104,17 @@ fileImportInput.addEventListener("change", async () => {
   const file = fileImportInput.files?.[0];
   if (!file) return;
   try {
+    if (file.size > MAX_BACKUP_JSON_BYTES) {
+      showToast(t(currentLang, "importTooLargeError"));
+      return;
+    }
     const raw = await file.text();
     if (file.name.toLowerCase().endsWith(".json")) {
       const importedBundles = parseMeetingBackupJson(raw);
+      if (importedBundles.length === 0) {
+        showToast(t(currentLang, "importEmptyError"));
+        return;
+      }
       for (const b of importedBundles) {
         await saveMeetingBundle(b);
       }
@@ -693,6 +1128,10 @@ fileImportInput.addEventListener("change", async () => {
     } else {
       const cleanTitle = file.name.replace(/\.(?:srt|vtt|txt)$/i, "") || "Imported Transcript";
       const parsed = parseTranscriptText(raw, { title: cleanTitle, language: currentLang });
+      if (parsed.utterances.length === 0) {
+        showToast(t(currentLang, "importEmptyError"));
+        return;
+      }
       await saveMeetingBundle({
         meeting: parsed.meeting,
         utterances: parsed.utterances,
@@ -712,6 +1151,8 @@ fileImportInput.addEventListener("change", async () => {
         ? t(currentLang, "quotaExceededToast")
         : `${t(currentLang, "importFailed")}${err instanceof Error ? err.message : String(err)}`,
     );
+  } finally {
+    fileImportInput.value = "";
   }
 });
 
@@ -741,6 +1182,7 @@ titleInput.addEventListener("change", async () => {
 btnDelete.addEventListener("click", () => {
   if (!selectedBundle) return;
   dlgDelete.returnValue = "";
+  hideToast();
   dlgDelete.showModal();
 });
 
@@ -763,20 +1205,141 @@ attachDialogBehavior(dlgDelete, {
   },
 });
 
+dlgRenameCancel.addEventListener("click", () => dlgRename.close("cancel"));
+renameSpeakerInput.addEventListener("input", () => {
+  renameSpeakerInput.setCustomValidity("");
+});
+
+attachDialogBehavior(dlgRename, {
+  lightDismiss: true,
+  onClose: () => {
+    resetFormValidationState(renameForm);
+  },
+});
+
+renameForm.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const nextSpeaker = renameSpeakerInput.value.trim();
+  if (!nextSpeaker) {
+    renameSpeakerInput.setCustomValidity(t(currentLang, "renameSpeakerError"));
+  } else {
+    renameSpeakerInput.setCustomValidity("");
+  }
+  if (!renameForm.checkValidity()) {
+    focusFirstInvalidField(renameForm);
+    return;
+  }
+  if (!selectedBundle || !renamingSpeakerOld) {
+    dlgRename.close("cancel");
+    return;
+  }
+  const { utterances: updatedList, changed } = renameSpeakerInUtterances(
+    selectedBundle.utterances,
+    renamingSpeakerOld,
+    nextSpeaker,
+  );
+  if (changed.length === 0) {
+    dlgRename.close("cancel");
+    return;
+  }
+  const nextMeeting = recomputeMeetingMetadata(selectedBundle.meeting, updatedList);
+  try {
+    await putMeetingAndUtterances(nextMeeting, changed);
+    const oldLower = normalizeSpeakerName(renamingSpeakerOld).toLowerCase();
+    const cleanNext = normalizeSpeakerName(nextSpeaker);
+    selectedBundle.utterances = updatedList;
+    selectedBundle.meeting = nextMeeting;
+    if (speakerFilter !== "all" && speakerFilter.toLowerCase() === oldLower) {
+      speakerFilter = cleanNext;
+    }
+    meetings = meetings.map((m) => (m.id === nextMeeting.id ? { ...nextMeeting } : m));
+    void sendRuntimeMessage({
+      type: "MUTEJOT_NOTIFY_UPDATE",
+      reason: "edit",
+      meetingId: nextMeeting.id,
+    });
+    dlgRename.close("save");
+    renderMeetingList();
+    renderSelectedMeeting();
+    showToast(t(currentLang, "renameSpeakerSuccess").replace("{count}", String(changed.length)));
+  } catch (err) {
+    showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+  }
+});
+
+noteTextInput.addEventListener("input", () => {
+  noteTextInput.setCustomValidity("");
+});
+
 noteForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
+  const text = noteTextInput.value.trim();
+  if (!text) {
+    noteTextInput.setCustomValidity(t(currentLang, "noteRequiredError"));
+  } else {
+    noteTextInput.setCustomValidity("");
+  }
   if (!noteForm.checkValidity()) {
     focusFirstInvalidField(noteForm);
     return;
   }
-  if (!selectedBundle) {
-    btnNew.click();
-    return;
-  }
-  const speaker = noteSpeakerInput.value.trim() || (currentLang === "zh-CN" ? "我" : "You");
-  const text = noteTextInput.value.trim();
+
+  const speaker = normalizeSpeakerName(
+    noteSpeakerInput.value.trim() || (currentLang === "zh-CN" ? "我" : "You"),
+  );
   const tag = (noteTagSelect.value as UtteranceTag) || "none";
   const now = Date.now();
+
+  // If vault has 0 meetings yet, seamlessly create a manual meeting AND save the user's typed note!
+  if (!selectedBundle) {
+    const meetingId = createId("mtg");
+    const utt: UtteranceRecord = {
+      id: createId("utt"),
+      meetingId,
+      speaker,
+      text,
+      timestampMs: now,
+      relativeSec: 0,
+      tag,
+      pinned: tag === "highlight",
+    };
+    const meeting: MeetingRecord = recomputeMeetingMetadata(
+      {
+        id: meetingId,
+        title:
+          currentLang === "zh-CN"
+            ? `手动会议笔记 ${formatIsoDate(now)}`
+            : `Meeting Notes ${formatIsoDate(now)}`,
+        platform: "manual",
+        url: "",
+        startedAt: now,
+        endedAt: null,
+        language: currentLang,
+        participants: [],
+        utteranceCount: 0,
+        wordCount: 0,
+        tags: [],
+        status: "ended",
+      },
+      [utt],
+    );
+    try {
+      await putMeetingAndUtterance(meeting, utt);
+      void sendRuntimeMessage({
+        type: "MUTEJOT_NOTIFY_UPDATE",
+        reason: "caption",
+        meetingId: meeting.id,
+      });
+      noteTextInput.value = "";
+      resetFormValidationState(noteForm);
+      showToast(t(currentLang, "savedToast"));
+      await refreshAll(meeting.id);
+    } catch (err) {
+      showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+    }
+    return;
+  }
+
   const lastSec = selectedBundle.utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
   const utt: UtteranceRecord = {
     id: createId("utt"),
@@ -788,25 +1351,24 @@ noteForm.addEventListener("submit", async (ev) => {
     tag,
     pinned: tag === "highlight",
   };
-  selectedBundle.utterances.push(utt);
-  selectedBundle.meeting.utteranceCount = selectedBundle.utterances.length;
-  selectedBundle.meeting.wordCount = selectedBundle.utterances.reduce((s, u) => s + countWords(u.text), 0);
-  selectedBundle.meeting.participants = Array.from(new Set(selectedBundle.utterances.map((u) => u.speaker)));
+  const nextUtterances = [...selectedBundle.utterances, utt];
+  const nextMeeting = recomputeMeetingMetadata(selectedBundle.meeting, nextUtterances);
   try {
-    await putMeetingAndUtterance(selectedBundle.meeting, utt);
+    await putMeetingAndUtterance(nextMeeting, utt);
+    selectedBundle.utterances = nextUtterances;
+    selectedBundle.meeting = nextMeeting;
     void sendRuntimeMessage({
       type: "MUTEJOT_NOTIFY_UPDATE",
       reason: "caption",
-      meetingId: selectedBundle.meeting.id,
+      meetingId: nextMeeting.id,
     });
     noteTextInput.value = "";
     resetFormValidationState(noteForm);
-    meetings = meetings.map((m) => (m.id === selectedBundle!.meeting.id ? { ...selectedBundle!.meeting } : m));
+    meetings = meetings.map((m) => (m.id === nextMeeting.id ? { ...nextMeeting } : m));
     renderMeetingList();
     renderSelectedMeeting();
     showToast(t(currentLang, "savedToast"));
   } catch (err) {
-    selectedBundle.utterances.pop();
     showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
   }
 });
@@ -839,6 +1401,8 @@ tagFilterSelect.addEventListener("change", () => {
   renderSelectedMeeting();
 });
 
+btnClearFilters.addEventListener("click", clearTranscriptFilters);
+
 // ============================================================================
 // 5 Zero-Dependency Offline Exporters (`<a download>` Blob URL — Zero `downloads` perm)
 // ============================================================================
@@ -852,6 +1416,13 @@ btnCopyMd.addEventListener("click", async () => {
   });
   const ok = await copyTextToClipboard(md);
   showToast(ok ? t(currentLang, "copiedMarkdown") : t(currentLang, "clipboardUnavailable"));
+});
+
+btnCopySummary.addEventListener("click", async () => {
+  const latest = selectedBundle?.summaries[0];
+  if (!latest?.markdown) return;
+  const ok = await copyTextToClipboard(latest.markdown);
+  showToast(ok ? t(currentLang, "copiedSummary") : t(currentLang, "clipboardUnavailable"));
 });
 
 btnExpMd.addEventListener("click", () => {
@@ -924,6 +1495,15 @@ btnExpBackup.addEventListener("click", () => {
 // ============================================================================
 sumModeSelect.addEventListener("change", () => {
   summaryMode = sumModeSelect.value === "byok" ? "byok" : "offline";
+  renderByokInlineHint();
+});
+
+btnSumByokOpen.addEventListener("click", () => {
+  openByokDialog(
+    isByokConfigured(byokSettings)
+      ? undefined
+      : { msg: t(currentLang, "byokNeedsConfig"), state: "neutral" },
+  );
 });
 
 sumTemplateSelect.addEventListener("change", () => {
@@ -968,8 +1548,7 @@ btnGenerate.addEventListener("click", () => {
   // BYOK Mode: validate config & request origin permission synchronously inside click gesture
   const originPattern = extractOriginPattern(byokSettings.baseUrl);
   if (!originPattern || (byokSettings.provider !== "ollama" && !byokSettings.apiKey.trim())) {
-    showToast(t(currentLang, "byokNeedsConfig"));
-    openByokDialog();
+    openByokDialog({ msg: t(currentLang, "byokNeedsConfig"), state: "err" });
     return;
   }
 
@@ -1005,6 +1584,15 @@ btnGenerate.addEventListener("click", () => {
         createdAt: Date.now(),
       };
       bundle.summaries.unshift(rec);
+      // Keep UI in sync if user switched away and back to the same meeting while generating
+      if (
+        selectedBundle &&
+        selectedBundle !== bundle &&
+        selectedBundle.meeting.id === bundle.meeting.id &&
+        !selectedBundle.summaries.some((s) => s.id === rec.id)
+      ) {
+        selectedBundle.summaries.unshift(rec);
+      }
       await putSummary(rec);
       void sendRuntimeMessage({ type: "MUTEJOT_NOTIFY_UPDATE", reason: "summary", meetingId: bundle.meeting.id });
       showToast(t(currentLang, "savedToast"));
@@ -1055,19 +1643,41 @@ function setByokTestFeedback(msg: string, state: "neutral" | "ok" | "err" = "neu
         : "byok-test-status";
 }
 
-function openByokDialog(): void {
+function validateByokBaseUrlField(): { baseUrlVal: string; originPattern: string | null } {
+  const normalized = normalizeByokBaseUrl(byokBaseUrlInput.value);
+  if (normalized && normalized !== byokBaseUrlInput.value) {
+    byokBaseUrlInput.value = normalized;
+  }
+  const originPattern = extractOriginPattern(normalized);
+  if (!originPattern) {
+    byokBaseUrlInput.setCustomValidity(t(currentLang, "byokBaseUrlError"));
+  } else {
+    byokBaseUrlInput.setCustomValidity("");
+  }
+  return { baseUrlVal: normalized, originPattern };
+}
+
+function openByokDialog(initialFeedback?: { msg: string; state: "neutral" | "ok" | "err" }): void {
   resetFormValidationState(byokForm);
   byokProviderSelect.value = byokSettings.provider;
+  const preset = DEFAULT_BYOK_ENDPOINTS[byokSettings.provider];
+  byokBaseUrlInput.placeholder = preset.baseUrl;
   byokBaseUrlInput.value = byokSettings.baseUrl;
+  byokModelInput.placeholder = preset.model;
   byokModelInput.value = byokSettings.model;
   byokApiKeyInput.value = "";
   syncByokKeyStatus();
-  setByokTestFeedback("");
+  if (initialFeedback) {
+    setByokTestFeedback(initialFeedback.msg, initialFeedback.state);
+  } else {
+    setByokTestFeedback("");
+  }
   dlgByok.returnValue = "";
+  hideToast();
   dlgByok.showModal();
 }
 
-btnByok.addEventListener("click", openByokDialog);
+btnByok.addEventListener("click", () => openByokDialog());
 dlgByokCancel.addEventListener("click", () => dlgByok.close("cancel"));
 
 attachDialogBehavior(dlgByok, {
@@ -1081,6 +1691,7 @@ attachDialogBehavior(dlgByok, {
     btnByokTest.disabled = false;
     btnByokTest.textContent = t(currentLang, "byokTestBtn");
     resetFormValidationState(byokForm);
+    renderByokInlineHint();
   },
 });
 
@@ -1088,11 +1699,19 @@ byokBaseUrlInput.addEventListener("input", () => {
   byokBaseUrlInput.setCustomValidity("");
 });
 
+byokBaseUrlInput.addEventListener("blur", () => {
+  if (byokBaseUrlInput.value.trim()) {
+    validateByokBaseUrlField();
+  }
+});
+
 byokProviderSelect.addEventListener("change", () => {
   const nextProv = byokProviderSelect.value as ByokProvider;
   const preset = DEFAULT_BYOK_ENDPOINTS[nextProv];
+  byokBaseUrlInput.placeholder = preset.baseUrl;
   byokBaseUrlInput.value = preset.baseUrl;
   byokBaseUrlInput.setCustomValidity("");
+  byokModelInput.placeholder = preset.model;
   byokModelInput.value = preset.model;
   setByokTestFeedback("");
 });
@@ -1102,20 +1721,16 @@ btnClearKey.addEventListener("click", async () => {
   byokApiKeyInput.value = "";
   await saveByokSettings(byokSettings);
   syncByokKeyStatus();
-  showToast(t(currentLang, "savedToast"));
+  renderByokInlineHint();
+  // Show feedback INSIDE the modal top-layer instead of an inert toast hidden behind ::backdrop
+  setByokTestFeedback(t(currentLang, "byokKeyCleared"), "ok");
 });
 
 // IMPORTANT: Test Connection MUST call requestOriginPermissionSync() SYNCHRONOUSLY on click tick 1!
 btnByokTest.addEventListener("click", () => {
   if (isTestingConnection) return;
 
-  const baseUrlVal = byokBaseUrlInput.value.trim();
-  const originPattern = extractOriginPattern(baseUrlVal);
-  if (!originPattern) {
-    byokBaseUrlInput.setCustomValidity(t(currentLang, "byokBaseUrlError"));
-  } else {
-    byokBaseUrlInput.setCustomValidity("");
-  }
+  const { baseUrlVal, originPattern } = validateByokBaseUrlField();
   if (!byokForm.checkValidity()) {
     focusFirstInvalidField(byokForm);
     return;
@@ -1175,13 +1790,7 @@ btnByokTest.addEventListener("click", () => {
 
 byokForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  const baseUrlVal = byokBaseUrlInput.value.trim();
-  const validOrigin = extractOriginPattern(baseUrlVal);
-  if (!validOrigin) {
-    byokBaseUrlInput.setCustomValidity(t(currentLang, "byokBaseUrlError"));
-  } else {
-    byokBaseUrlInput.setCustomValidity("");
-  }
+  const { baseUrlVal } = validateByokBaseUrlField();
 
   if (!byokForm.checkValidity()) {
     focusFirstInvalidField(byokForm);
@@ -1198,6 +1807,7 @@ byokForm.addEventListener("submit", async (ev) => {
   };
   await saveByokSettings(byokSettings);
   dlgByok.close("save");
+  renderByokInlineHint();
   showToast(t(currentLang, "savedToast"));
 });
 
@@ -1234,7 +1844,12 @@ subscribeLanguagePreference((lang) => {
 
 ext?.runtime?.onMessage?.addListener?.((msg: RuntimeMessage) => {
   if (msg?.type === "MUTEJOT_BROADCAST_UPDATE") {
-    void refreshAll(selectedMeetingId);
+    // Do NOT interrupt an active inline caption edit — defer transcript refresh until edit finishes!
+    if (editingUtteranceId) {
+      pendingBroadcastRefresh = true;
+      return;
+    }
+    void refreshAll(selectedMeetingId, { preserveFilters: true });
   }
 });
 

@@ -20,6 +20,7 @@ import {
   loadLanguagePreference,
   loadThemePreference,
   openHubTab,
+  resetFormValidationState,
   saveLanguagePreference,
   saveThemePreference,
   sendRuntimeMessage,
@@ -78,6 +79,9 @@ const btnSummary = document.getElementById("sb-btn-summary") as HTMLButtonElemen
 const ccNudge = document.getElementById("sb-cc-nudge")!;
 const searchInput = document.getElementById("sb-search") as HTMLInputElement;
 const tagFiltersEl = document.getElementById("sb-tag-filters")!;
+const filterStatusBar = document.getElementById("sb-filter-status")!;
+const filterCountEl = document.getElementById("sb-filter-count")!;
+const btnClearFilters = document.getElementById("sb-btn-clear-filters") as HTMLButtonElement;
 const summaryDrawer = document.getElementById("sb-summary-drawer")!;
 const summaryHeading = document.getElementById("sb-summary-heading")!;
 const summaryBody = document.getElementById("sb-summary-body")!;
@@ -141,17 +145,67 @@ async function toggleUtteranceTag(u: UtteranceRecord, tag: Exclude<UtteranceTag,
   }
 }
 
-function renderTranscript(): void {
+function hasActiveFilters(): boolean {
+  return Boolean(searchQuery.trim() || selectedTagFilter !== "all");
+}
+
+function clearAllFilters(): void {
+  searchQuery = "";
+  selectedTagFilter = "all";
+  searchInput.value = "";
+  render();
+}
+
+function renderOpenSummaryIfVisible(): void {
+  if (summaryDrawer.hidden || !currentMeeting) return;
+  latestSummaryMd = generateOfflineSummary(currentMeeting, utterances, "executive", currentLang);
+  clearChildren(summaryBody);
+  summaryBody.appendChild(renderMarkdownToFragment(latestSummaryMd));
+}
+
+function renderTranscript(autoScrollIfAtBottom = false): void {
+  const prevScrollTop = transcriptEl.scrollTop;
+  const wasNearBottom =
+    transcriptEl.scrollHeight - transcriptEl.scrollTop - transcriptEl.clientHeight < 48;
+
   clearChildren(transcriptEl);
   const visible = filterUtterances(utterances, {
     query: searchQuery,
     tag: selectedTagFilter,
   });
 
+  const filtersOn = hasActiveFilters();
+  filterStatusBar.hidden = !(filtersOn && utterances.length > 0);
+  if (filtersOn && utterances.length > 0) {
+    filterCountEl.textContent = t(currentLang, "showingFilteredLines")
+      .replace("{shown}", String(visible.length))
+      .replace("{total}", String(utterances.length));
+  }
+
   if (visible.length === 0) {
-    transcriptEl.appendChild(
-      el("div", { className: "empty-state", text: t(currentLang, "noUtterancesYet") }),
-    );
+    if (utterances.length > 0 && filtersOn) {
+      transcriptEl.appendChild(
+        el(
+          "div",
+          { className: "empty-state" },
+          el("p", { text: t(currentLang, "noMatchingCaptions") }),
+          el(
+            "div",
+            { className: "empty-state-actions" },
+            el("button", {
+              type: "button",
+              className: "btn btn-sm",
+              text: t(currentLang, "clearFilters"),
+              on: { click: clearAllFilters },
+            }),
+          ),
+        ),
+      );
+    } else {
+      transcriptEl.appendChild(
+        el("div", { className: "empty-state", text: t(currentLang, "noUtterancesYet") }),
+      );
+    }
     return;
   }
 
@@ -202,6 +256,12 @@ function renderTranscript(): void {
     );
     transcriptEl.appendChild(card);
   }
+
+  if (autoScrollIfAtBottom && wasNearBottom) {
+    transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  } else {
+    transcriptEl.scrollTop = prevScrollTop;
+  }
 }
 
 function localizeNoteTagSelect(): void {
@@ -219,14 +279,17 @@ function localizeNoteTagSelect(): void {
   }
 }
 
-function render(): void {
+function render(autoScrollIfAtBottom = false): void {
   applyDocumentLanguage(currentLang, t(currentLang, "pageTitleSidebar"));
   titleEl.textContent = t(currentLang, "brandName");
   subtitleEl.textContent = currentMeeting?.title || t(currentLang, "brandSub");
-  btnHub.textContent = t(currentLang, "openHub");
+  btnHub.textContent = t(currentLang, "openHubCompact");
   btnLang.textContent = t(currentLang, "langToggle");
   searchInput.placeholder = t(currentLang, "searchTranscript");
+  searchInput.setAttribute("aria-label", t(currentLang, "ariaSearchTranscript"));
+  btnClearFilters.textContent = t(currentLang, "clearFilters");
   noteInput.placeholder = t(currentLang, "addNoteTextPlaceholder");
+  noteInput.setAttribute("aria-label", t(currentLang, "ariaNoteText"));
   noteSubmit.textContent = t(currentLang, "addNoteBtn");
   noteError.textContent = t(currentLang, "noteRequiredError");
   btnSummary.textContent = t(currentLang, "summaryTitle");
@@ -253,6 +316,7 @@ function render(): void {
         : t(currentLang, "statusIdle");
 
   btnPause.disabled = activeState.status === "idle";
+  btnPause.setAttribute("aria-pressed", String(activeState.status === "paused"));
   btnPause.textContent =
     activeState.status === "paused" ? `▶ ${t(currentLang, "resume")}` : `⏸ ${t(currentLang, "pause")}`;
 
@@ -265,10 +329,11 @@ function render(): void {
   if (showNudge) ccNudge.textContent = t(currentLang, "captionsOffHint");
 
   renderTagFilters();
-  renderTranscript();
+  renderTranscript(autoScrollIfAtBottom);
+  renderOpenSummaryIfVisible();
 }
 
-async function refresh(): Promise<void> {
+async function refresh(autoScrollIfAtBottom = false): Promise<void> {
   const stateRes = await sendRuntimeMessage({ type: "MUTEJOT_GET_ACTIVE_STATE" });
   if (stateRes.state) activeState = stateRes.state;
 
@@ -287,9 +352,10 @@ async function refresh(): Promise<void> {
   } else {
     currentMeeting = null;
     utterances = [];
+    summaryDrawer.hidden = true;
   }
 
-  render();
+  render(autoScrollIfAtBottom);
 }
 
 // Event Listeners
@@ -338,18 +404,29 @@ btnCloseSummary.addEventListener("click", () => {
   summaryDrawer.hidden = true;
 });
 
+btnClearFilters.addEventListener("click", clearAllFilters);
+
 searchInput.addEventListener("input", () => {
   searchQuery = searchInput.value;
   renderTranscript();
 });
 
+noteInput.addEventListener("input", () => {
+  noteInput.setCustomValidity("");
+});
+
 noteForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
+  const text = noteInput.value.trim();
+  if (!text) {
+    noteInput.setCustomValidity(t(currentLang, "noteRequiredError"));
+  } else {
+    noteInput.setCustomValidity("");
+  }
   if (!noteForm.checkValidity()) {
     focusFirstInvalidField(noteForm);
     return;
   }
-  const text = noteInput.value.trim();
   const tag = (noteTagSelect.value as UtteranceTag) || "none";
   const res = await sendRuntimeMessage({
     type: "MUTEJOT_ADD_MANUAL_UTTERANCE",
@@ -357,17 +434,21 @@ noteForm.addEventListener("submit", async (ev) => {
     speaker: currentLang === "zh-CN" ? "我" : "You",
     text,
     tag,
+    lang: currentLang,
   });
   if (res.ok) {
     noteForm.reset();
+    resetFormValidationState(noteForm);
     showToast(t(currentLang, "savedToast"));
-    await refresh();
+    await refresh(true);
+  } else if (res.error) {
+    showToast(res.error);
   }
 });
 
 ext?.runtime?.onMessage?.addListener?.((msg: RuntimeMessage) => {
   if (msg?.type === "MUTEJOT_BROADCAST_UPDATE") {
-    void refresh();
+    void refresh(msg.reason === "caption");
   }
 });
 

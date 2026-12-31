@@ -55,12 +55,12 @@ function renderInlineSafeHtml(text: string): string {
 function renderSummaryLinesHtml(markdown: string): string {
   const lines = String(markdown || "").split(/\r?\n/);
   const parts: string[] = [];
-  let inList = false;
+  let listTag: "ul" | "ol" | null = null;
 
   const closeList = () => {
-    if (inList) {
-      parts.push("</ul>");
-      inList = false;
+    if (listTag) {
+      parts.push(`</${listTag}>`);
+      listTag = null;
     }
   };
 
@@ -78,7 +78,7 @@ function renderSummaryLinesHtml(markdown: string): string {
       i++;
       continue;
     }
-    const hMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+    const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
     if (hMatch) {
       closeList();
       const lvl = Math.min(4, hMatch[1]!.length + 1);
@@ -111,10 +111,22 @@ function renderSummaryLinesHtml(markdown: string): string {
       parts.push("</tbody></table>");
       continue;
     }
+    if (/^\d+\.\s+/.test(trimmed)) {
+      if (listTag !== "ol") {
+        closeList();
+        parts.push("<ol>");
+        listTag = "ol";
+      }
+      const itemText = trimmed.replace(/^\d+\.\s+/, "");
+      parts.push(`<li>${renderInlineSafeHtml(itemText)}</li>`);
+      i++;
+      continue;
+    }
     if (/^[-*]\s+/.test(trimmed)) {
-      if (!inList) {
+      if (listTag !== "ul") {
+        closeList();
         parts.push("<ul>");
-        inList = true;
+        listTag = "ul";
       }
       const itemText = trimmed
         .replace(/^[-*]\s+\[\s\]\s+/, "☐ ")
@@ -282,6 +294,7 @@ export function exportInteractiveHtml(input: HtmlExportInput): string {
     .meta { color: var(--muted); font-size: 13px; }
     .header-actions { display: flex; gap: 8px; }
     button, input, select { font: inherit; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); padding: 7px 11px; }
+    :where(button, input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     button { cursor: pointer; font-weight: 600; }
     button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
     .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 16px; }
@@ -335,12 +348,12 @@ export function exportInteractiveHtml(input: HtmlExportInput): string {
     <section class="panel">
       <h2>${isZh ? "完整逐字稿" : "Transcript"}</h2>
       <div class="toolbar">
-        <input id="mj-search" type="search" placeholder="${isZh ? "搜索字幕关键词..." : "Search captions..."}">
-        <select id="mj-speaker">
+        <input id="mj-search" type="search" aria-label="${isZh ? "按关键词筛选字幕" : "Search captions"}" placeholder="${isZh ? "搜索字幕关键词..." : "Search captions..."}">
+        <select id="mj-speaker" aria-label="${isZh ? "按发言人筛选字幕" : "Filter by speaker"}">
           <option value="all">${isZh ? "全部发言人" : "All Speakers"}</option>
           ${speakerOptionsHtml}
         </select>
-        <select id="mj-tag">
+        <select id="mj-tag" aria-label="${isZh ? "按标签筛选字幕" : "Filter by tag"}">
           <option value="all">${isZh ? "全部标签" : "All Tags"}</option>
           <option value="highlight">${escapeHtml(getTagLabel("highlight", lang))}</option>
           <option value="action">${escapeHtml(getTagLabel("action", lang))}</option>

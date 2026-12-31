@@ -34,7 +34,7 @@
           <button id="hub-btn-import" class="btn btn-sm" type="button">Import</button>
           <input id="hub-file-import" type="file" accept=".srt,.vtt,.txt,.json" hidden>
         </div>
-        <input id="hub-meeting-search" class="input" type="search" placeholder="Search meetings...">
+        <input id="hub-meeting-search" class="input" type="search" aria-label="Search saved meetings" placeholder="Search meetings...">
         <select id="hub-platform-filter" class="select" aria-label="Filter by source">
           <option value="all">All Sources</option>
           <option value="google-meet">Google Meet</option>
@@ -51,22 +51,26 @@
     <main class="hub-center">
       <div class="pane-head">
         <div class="pane-head-row">
-          <input id="hub-title-input" class="title-input" type="text" placeholder="Meeting title" aria-label="Meeting title">
-          <button id="hub-btn-delete" class="btn btn-sm" type="button">Delete</button>
+          <input id="hub-title-input" class="title-input" type="text" placeholder="Meeting title" aria-label="Meeting title" disabled>
+          <button id="hub-btn-delete" class="btn btn-sm" type="button" disabled>Delete</button>
         </div>
         <div id="hub-meeting-meta" class="stats-row" style="margin-bottom: 0;"></div>
         <div class="pane-head-row">
-          <input id="hub-utt-search" class="input" style="flex: 1 1 160px;" type="search" placeholder="Filter captions by keyword...">
-          <select id="hub-speaker-filter" class="select" style="width: 140px;" aria-label="Filter by speaker">
+          <input id="hub-utt-search" class="input" style="flex: 1 1 160px;" type="search" aria-label="Filter captions by keyword" placeholder="Filter captions by keyword..." disabled>
+          <select id="hub-speaker-filter" class="select" style="width: 140px;" aria-label="Filter by speaker" disabled>
             <option value="all">All Speakers</option>
           </select>
-          <select id="hub-tag-filter" class="select" style="width: 118px;" aria-label="Filter by tag">
+          <select id="hub-tag-filter" class="select" style="width: 118px;" aria-label="Filter by tag" disabled>
             <option value="all">All Tags</option>
             <option value="highlight">⭐ Highlight</option>
             <option value="action">✅ Action</option>
             <option value="decision">📌 Decision</option>
             <option value="question">❓ Question</option>
           </select>
+        </div>
+        <div id="hub-filter-status" class="filter-status-bar" hidden>
+          <span id="hub-filter-count"></span>
+          <button id="hub-btn-clear-filters" class="btn btn-ghost btn-sm" type="button">Clear filters</button>
         </div>
       </div>
 
@@ -75,9 +79,9 @@
       <div class="sidebar-footer">
         <form id="hub-note-form" novalidate>
           <div class="note-form-row">
-            <input id="hub-note-speaker" class="input" style="width: 142px; flex-shrink: 0;" type="text" maxlength="60" placeholder="Speaker (e.g. You)">
-            <input id="hub-note-text" class="input" style="flex: 1;" type="text" required minlength="2" maxlength="1000" data-error="hub-note-error" placeholder="Jot a quick note, decision, or action item...">
-            <select id="hub-note-tag" class="select" style="width: 112px; flex-shrink: 0;" aria-label="Note tag">
+            <input id="hub-note-speaker" class="input" style="width: 116px; flex-shrink: 0;" type="text" maxlength="60" aria-label="Speaker name" placeholder="Speaker (You)">
+            <input id="hub-note-text" class="input" style="flex: 1;" type="text" required minlength="1" maxlength="1000" aria-label="Manual note text" data-error="hub-note-error" placeholder="Add a note or action...">
+            <select id="hub-note-tag" class="select" style="width: 104px; flex-shrink: 0;" aria-label="Note tag">
               <option value="none">Note</option>
               <option value="highlight">⭐ Highlight</option>
               <option value="action">✅ Action</option>
@@ -86,7 +90,7 @@
             </select>
             <button id="hub-note-submit" class="btn btn-primary" type="submit">Add Line</button>
           </div>
-          <div id="hub-note-error" class="field-error">Please enter at least 2 characters before adding a note.</div>
+          <div id="hub-note-error" class="field-error">Please enter a note before adding.</div>
         </form>
       </div>
     </main>
@@ -96,30 +100,38 @@
       <div class="pane-head">
         <div id="hub-export-label" class="section-label" style="margin-bottom: 0;">Offline Export</div>
         <div class="export-bar">
-          <button id="exp-copy-md" class="btn btn-sm" type="button">Copy MD</button>
-          <button id="exp-md" class="btn btn-sm" type="button">.md</button>
-          <button id="exp-docx" class="btn btn-sm" type="button">Word (.docx)</button>
-          <button id="exp-srt" class="btn btn-sm" type="button">.srt</button>
-          <button id="exp-vtt" class="btn btn-sm" type="button">.vtt</button>
-          <button id="exp-html" class="btn btn-sm" type="button">HTML / PDF</button>
-          <button id="exp-backup" class="btn btn-sm" type="button">.json</button>
+          <button id="exp-copy-md" class="btn btn-sm" type="button" disabled>Copy MD</button>
+          <button id="exp-md" class="btn btn-sm" type="button" disabled>.md</button>
+          <button id="exp-docx" class="btn btn-sm" type="button" disabled>Word (.docx)</button>
+          <button id="exp-srt" class="btn btn-sm" type="button" disabled>.srt</button>
+          <button id="exp-vtt" class="btn btn-sm" type="button" disabled>.vtt</button>
+          <button id="exp-html" class="btn btn-sm" type="button" disabled>HTML / PDF</button>
+          <button id="exp-backup" class="btn btn-sm" type="button" disabled>.json</button>
         </div>
 
         <div class="summary-controls">
-          <select id="sum-mode" class="select" aria-label="Summary engine">
+          <select id="sum-mode" class="select" aria-label="Summary engine" disabled>
             <option value="offline">Offline Instant (Zero API)</option>
             <option value="byok">BYOK AI (Direct)</option>
           </select>
-          <select id="sum-template" class="select" aria-label="Summary template"></select>
+          <select id="sum-template" class="select" aria-label="Summary template" disabled></select>
           <div class="summary-generate-row">
-            <button id="sum-generate" class="btn btn-primary" type="button">Generate Summary</button>
+            <button id="sum-generate" class="btn btn-primary" type="button" disabled>Generate Summary</button>
             <button id="sum-cancel" class="btn" type="button" hidden>Stop</button>
+          </div>
+          <div id="sum-byok-hint" class="byok-inline-hint" hidden>
+            <span id="sum-byok-hint-text"></span>
+            <button id="sum-byok-open-btn" class="btn btn-sm" type="button">Configure AI</button>
           </div>
         </div>
       </div>
 
       <div class="pane-scroll">
         <div id="hub-speaker-stats" class="speaker-bars"></div>
+        <div id="hub-summary-header" class="summary-header-bar" hidden>
+          <span id="hub-summary-meta" class="badge"></span>
+          <button id="exp-copy-summary" class="btn btn-sm" type="button">Copy Summary</button>
+        </div>
         <div id="hub-summary-output" class="summary-output"></div>
       </div>
     </section>
@@ -153,13 +165,13 @@
       <div class="field">
         <label id="lbl-byok-baseurl" for="byok-baseurl">Endpoint Base URL</label>
         <span id="hint-byok-baseurl" class="field-hint">Cloud API base URL or local Ollama address.</span>
-        <input id="byok-baseurl" class="input" type="url" required aria-describedby="hint-byok-baseurl" data-error="err-byok-baseurl" placeholder="api.openai.com/v1">
+        <input id="byok-baseurl" class="input" type="url" required autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="hint-byok-baseurl" data-error="err-byok-baseurl" placeholder="https://api.openai.com/v1">
         <div id="err-byok-baseurl" class="field-error">Enter a valid secure API base URL or local Ollama address.</div>
       </div>
 
       <div class="field">
         <label id="lbl-byok-model" for="byok-model">Model Name</label>
-        <input id="byok-model" class="input" type="text" required minlength="2" maxlength="120" data-error="err-byok-model" placeholder="gpt-4o-mini">
+        <input id="byok-model" class="input" type="text" required minlength="2" maxlength="120" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" data-error="err-byok-model" placeholder="gpt-4o-mini">
         <div id="err-byok-model" class="field-error">Enter a valid model name.</div>
       </div>
 
@@ -180,6 +192,23 @@
           <button id="dlg-byok-cancel" class="btn" type="button">Cancel</button>
           <button id="dlg-byok-save" class="btn btn-primary" type="submit">Save Settings</button>
         </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Batch Rename Speaker across Current Meeting -->
+  <dialog id="dlg-rename-speaker" aria-labelledby="dlg-rename-title" closedby="any">
+    <h2 id="dlg-rename-title">Rename speaker in this meeting</h2>
+    <p id="dlg-rename-body"></p>
+    <form id="rename-speaker-form" novalidate>
+      <div class="field">
+        <label id="lbl-rename-speaker" for="rename-speaker-input">New speaker name</label>
+        <input id="rename-speaker-input" class="input" type="text" required minlength="1" maxlength="80" data-error="err-rename-speaker" autofocus>
+        <div id="err-rename-speaker" class="field-error">Enter a speaker name before saving.</div>
+      </div>
+      <div class="dialog-actions">
+        <button id="dlg-rename-cancel" class="btn" type="button">Cancel</button>
+        <button id="dlg-rename-save" class="btn btn-primary" type="submit">Rename All</button>
       </div>
     </form>
   </dialog>

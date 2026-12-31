@@ -14,7 +14,7 @@ import { detectMeetingPlatform } from "../content/platform-adapters.js";
 import { CaptionMerger } from "../core/caption-merger.js";
 import { sanitizeMeetingUrl } from "../shared/dom-safe.js";
 import { detectDefaultLanguage } from "../shared/i18n.js";
-import { extractMeetingRoute } from "../shared/platform.js";
+import { extractMeetingRoute, loadLanguagePreference } from "../shared/platform.js";
 import {
   createId,
   type ActiveSessionState,
@@ -153,7 +153,7 @@ async function updateActionBadge(state: ActiveSessionState): Promise<void> {
   }
 }
 
-function broadcastUpdate(reason: "caption" | "state" | "tag" | "delete" | "summary", meetingId?: string): void {
+function broadcastUpdate(reason: "caption" | "state" | "tag" | "delete" | "summary" | "edit", meetingId?: string): void {
   try {
     const p = ext?.runtime?.sendMessage?.({
       type: "MUTEJOT_BROADCAST_UPDATE",
@@ -211,7 +211,7 @@ async function ensureLiveMeeting(
   // Reuse active meeting ONLY if same tab, not ended, AND same meeting URL route (handles SPA room changes!)
   if (state.meetingId && (state.tabId === tabId || state.tabId === null) && state.status !== "idle") {
     const existing = await getMeeting(state.meetingId);
-    if (existing) {
+    if (existing && existing.status !== "ended") {
       const existingRoute = state.meetingRoute || extractMeetingRoute(existing.url);
       const isDifferentRoom =
         Boolean(incomingRoute && existingRoute) && incomingRoute !== existingRoute;
@@ -229,18 +229,23 @@ async function ensureLiveMeeting(
       await finalizeMeetingIfPresent(existing.id);
       activeMerger = null;
     }
+  } else if (state.meetingId && state.tabId !== null && tabId !== null && state.tabId !== tabId) {
+    // Switching live capture to a different tab: finalize the previous tab's meeting cleanly first!
+    await finalizeMeetingIfPresent(state.meetingId);
+    activeMerger = null;
   }
 
   const now = Date.now();
   const meetingId = createId("mtg");
+  const prefLang = await loadLanguagePreference(detectDefaultLanguage());
   const meeting: MeetingRecord = {
     id: meetingId,
-    title: title || "Live Meeting",
+    title: title || (prefLang === "zh-CN" ? "实时会议" : "Live Meeting"),
     platform,
     url: sanitizedUrl,
     startedAt: now,
     endedAt: null,
-    language: detectDefaultLanguage(),
+    language: prefLang,
     participants: [],
     utteranceCount: 0,
     wordCount: 0,
@@ -273,13 +278,24 @@ async function handleSessionHello(
   msg: Extract<RuntimeMessage, { type: "MUTEJOT_SESSION_HELLO" }>,
   senderTabId: number | null,
 ): Promise<RuntimeResponse> {
-  const state = await loadActiveState();
+  const state = await verifyActiveTabAlive(await loadActiveState());
   const incomingRoute = extractMeetingRoute(sanitizeMeetingUrl(msg.url));
   const sameRoute =
     !incomingRoute || !state.meetingRoute || incomingRoute === state.meetingRoute;
 
   // If same tab and same meeting route is already active, keep it
   if (state.meetingId && state.tabId === senderTabId && state.status !== "idle" && sameRoute) {
+    return { ok: true, state };
+  }
+
+  // Do NOT let an idle secondary meeting tab clobber an active recording in another live tab!
+  if (
+    state.status !== "idle" &&
+    state.meetingId &&
+    state.tabId !== null &&
+    senderTabId !== null &&
+    state.tabId !== senderTabId
+  ) {
     return { ok: true, state };
   }
 
@@ -391,6 +407,10 @@ async function handleToggleCapture(
     return { ok: true, state: idle };
   }
 
+  if (state.status === "idle") {
+    return { ok: false, error: "No active meeting session", state };
+  }
+
   const nextStatus: "live" | "paused" =
     action === "pause"
       ? "paused"
@@ -444,14 +464,15 @@ async function handleAddManualUtterance(
   if (!meeting) {
     const now = Date.now();
     targetId = createId("mtg");
+    const prefLang = msg.lang ?? (await loadLanguagePreference(detectDefaultLanguage()));
     meeting = {
       id: targetId,
-      title: "Quick Meeting Notes",
+      title: prefLang === "zh-CN" ? "快速会议笔记" : "Quick Meeting Notes",
       platform: "manual",
       url: "",
       startedAt: now,
       endedAt: null,
-      language: detectDefaultLanguage(),
+      language: prefLang,
       participants: [],
       utteranceCount: 0,
       wordCount: 0,
@@ -561,17 +582,39 @@ ext?.runtime?.onMessage?.addListener?.(
           }
           case "MUTEJOT_NOTIFY_UPDATE": {
             const res = await serializeTask(async () => {
-              // Keep in-memory activeMerger in sync when tags/notes are edited in Hub/Sidebar
-              if (
-                message.meetingId &&
-                activeMerger &&
-                activeMerger.meetingId === message.meetingId
-              ) {
-                if (message.reason === "tag" && message.utteranceId && message.tag) {
-                  activeMerger.tagUtterance(message.utteranceId, message.tag);
-                } else if (message.reason === "caption") {
-                  // Force rehydrate on next live caption so manually added lines stay consistent
-                  activeMerger = null;
+              // Keep in-memory activeMerger & active session counters in sync when Hub/Sidebar edits a live meeting
+              if (message.meetingId) {
+                if (activeMerger && activeMerger.meetingId === message.meetingId) {
+                  if (message.reason === "tag" && message.utteranceId && message.tag) {
+                    activeMerger.tagUtterance(message.utteranceId, message.tag);
+                  } else if (
+                    message.reason === "caption" ||
+                    message.reason === "edit" ||
+                    message.reason === "delete"
+                  ) {
+                    // Force rehydrate on next live caption so edits/deletions stay consistent with IndexedDB
+                    activeMerger = null;
+                  }
+                }
+                const state = await loadActiveState();
+                if (
+                  state.meetingId === message.meetingId &&
+                  (message.reason === "caption" ||
+                    message.reason === "edit" ||
+                    message.reason === "delete" ||
+                    message.reason === "state")
+                ) {
+                  const fresh = await getMeeting(message.meetingId).catch(() => null);
+                  if (fresh) {
+                    const nextState: ActiveSessionState = {
+                      ...state,
+                      title: fresh.title,
+                      utteranceCount: fresh.utteranceCount,
+                      speakerCount: fresh.participants.length,
+                    };
+                    await saveActiveState(nextState);
+                    await syncHudTab(nextState.tabId, nextState);
+                  }
                 }
               }
               broadcastUpdate(message.reason, message.meetingId);

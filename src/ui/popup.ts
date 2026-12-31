@@ -5,6 +5,8 @@
  * - Provides 1-click Pause/Resume, ⭐ Highlight, ✅ Action, synchronous Open Sidebar, and Meeting Vault.
  * - Lists the 5 most recent local meetings stored in IndexedDB `mutejot_db`.
  */
+import { generateOfflineSummary } from "../ai/summarizer.js";
+import { createSampleMeetingBundle } from "../core/transcript-parser.js";
 import { clearChildren, el } from "../shared/dom-safe.js";
 import { detectDefaultLanguage, getPlatformLabel, t } from "../shared/i18n.js";
 import {
@@ -25,6 +27,7 @@ import {
   supportsSidebarApi,
 } from "../shared/platform.js";
 import {
+  createId,
   formatDuration,
   formatIsoDate,
   type ActiveSessionState,
@@ -33,7 +36,11 @@ import {
   type ThemePreference,
   type UiLanguage,
 } from "../shared/types.js";
-import { listMeetings } from "../storage/meeting-db.js";
+import {
+  isQuotaExceededError,
+  listMeetings,
+  saveMeetingBundle,
+} from "../storage/meeting-db.js";
 
 let currentLang: UiLanguage = detectDefaultLanguage();
 let currentTheme: ThemePreference = "auto";
@@ -62,11 +69,13 @@ const statusText = document.getElementById("status-text")!;
 const platformPill = document.getElementById("platform-pill")!;
 const activeTitleEl = document.getElementById("active-title")!;
 const activeStatsEl = document.getElementById("active-stats")!;
+const idleGuideEl = document.getElementById("idle-guide")!;
 const ccNudgeEl = document.getElementById("cc-nudge")!;
 const btnToggle = document.getElementById("btn-toggle-capture") as HTMLButtonElement;
 const btnHighlight = document.getElementById("btn-highlight") as HTMLButtonElement;
 const btnAction = document.getElementById("btn-action") as HTMLButtonElement;
 const btnSidebar = document.getElementById("btn-sidebar") as HTMLButtonElement;
+const btnQuickDemo = document.getElementById("btn-quick-demo") as HTMLButtonElement;
 const recentLabel = document.getElementById("recent-label")!;
 const btnOpenHub = document.getElementById("btn-open-hub") as HTMLButtonElement;
 const recentListEl = document.getElementById("recent-list")!;
@@ -110,16 +119,26 @@ function render(): void {
         ? t(currentLang, "statusPaused")
         : t(currentLang, "statusIdle");
 
+  const hasSession = activeState.status !== "idle";
+
   platformPill.textContent = getPlatformLabel(activeState.platform, currentLang);
   activeTitleEl.textContent = activeState.title || t(currentLang, "waitingCaptionsPopup");
 
   clearChildren(activeStatsEl);
-  activeStatsEl.appendChild(
-    el("span", { text: `${activeState.utteranceCount} ${t(currentLang, "utterancesUnit")}` }),
-  );
-  activeStatsEl.appendChild(
-    el("span", { text: `${activeState.speakerCount} ${t(currentLang, "speakersUnit")}` }),
-  );
+  activeStatsEl.hidden = !hasSession;
+  if (hasSession) {
+    activeStatsEl.appendChild(
+      el("span", { text: `${activeState.utteranceCount} ${t(currentLang, "utterancesUnit")}` }),
+    );
+    activeStatsEl.appendChild(
+      el("span", { text: `${activeState.speakerCount} ${t(currentLang, "speakersUnit")}` }),
+    );
+  }
+
+  idleGuideEl.hidden = hasSession;
+  if (!hasSession) {
+    idleGuideEl.textContent = t(currentLang, "popupIdleGuide");
+  }
 
   // Show gentle nudge if on a meeting tab but CC isn't turned on yet
   const showNudge =
@@ -132,12 +151,20 @@ function render(): void {
     ccNudgeEl.textContent = t(currentLang, "captionsOffHint");
   }
 
-  const hasSession = activeState.status !== "idle";
+  // Show call-only controls only during an active call; in idle state offer instant actionable paths
+  btnToggle.hidden = !hasSession;
+  btnHighlight.hidden = !hasSession;
+  btnAction.hidden = !hasSession;
+  btnQuickDemo.hidden = hasSession;
+
   btnToggle.disabled = !hasSession;
+  btnToggle.setAttribute("aria-pressed", String(activeState.status === "paused"));
   btnToggle.textContent =
     activeState.status === "paused" ? `▶ ${t(currentLang, "resume")}` : `⏸ ${t(currentLang, "pause")}`;
   btnHighlight.disabled = !activeState.meetingId;
   btnAction.disabled = !activeState.meetingId;
+  btnQuickDemo.textContent =
+    recentMeetings.length === 0 ? t(currentLang, "popupQuickDemo") : t(currentLang, "openHub");
 
   // Recent 5 meetings
   clearChildren(recentListEl);
@@ -238,6 +265,36 @@ btnSidebar.addEventListener("click", () => {
 
 btnOpenHub.addEventListener("click", () => {
   void openHubTab(activeState.meetingId);
+});
+
+btnQuickDemo.addEventListener("click", async () => {
+  if (recentMeetings.length > 0) {
+    void openHubTab(recentMeetings[0]?.id ?? null);
+    return;
+  }
+  const demo = createSampleMeetingBundle(currentLang);
+  const summaryMd = generateOfflineSummary(demo.meeting, demo.utterances, "executive", currentLang);
+  demo.summaries.push({
+    id: createId("sum"),
+    meetingId: demo.meeting.id,
+    provider: "offline",
+    templateId: "executive",
+    markdown: summaryMd,
+    createdAt: Date.now(),
+  });
+  try {
+    await saveMeetingBundle(demo);
+    void sendRuntimeMessage({
+      type: "MUTEJOT_NOTIFY_UPDATE",
+      reason: "state",
+      meetingId: demo.meeting.id,
+    });
+    showToast(t(currentLang, "demoLoaded"));
+    await refreshData();
+    void openHubTab(demo.meeting.id);
+  } catch (err) {
+    showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+  }
 });
 
 // Live updates while popup is open

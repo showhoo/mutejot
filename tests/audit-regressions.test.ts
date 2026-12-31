@@ -28,6 +28,7 @@ import { slugifyFilename } from "../src/shared/dom-safe.js";
 import {
   extractMeetingRoute,
   extractOriginPattern,
+  normalizeByokBaseUrl,
   openSidebarSync,
   requestOriginPermissionSync,
 } from "../src/shared/platform.js";
@@ -40,6 +41,8 @@ import {
 import {
   isQuotaExceededError,
   parseMeetingBackupJson,
+  recomputeMeetingMetadata,
+  renameSpeakerInUtterances,
   serializeMeetingBackup,
   StorageQuotaError,
 } from "../src/storage/meeting-db.js";
@@ -490,10 +493,75 @@ test("MV3 synchronous user-gesture contracts, SPA meeting route detection & stat
   // 4. Native <dialog> elements declare aria-labelledby and omit redundant role/aria-modal
   const hubHtml = fs.readFileSync(path.join(root, "extension/hub.html"), "utf8");
   const dialogs = hubHtml.match(/<dialog\b[^>]*>/gi) ?? [];
-  assert.equal(dialogs.length, 2);
+  assert.equal(dialogs.length, 3);
   for (const tag of dialogs) {
     assert.match(tag, /\baria-labelledby=/);
     assert.equal(/\brole\s*=\s*["']dialog["']/i.test(tag), false);
     assert.equal(/\baria-modal=/i.test(tag), false);
   }
+
+  // 5. BYOK URL placeholder includes valid https:// scheme & search/note inputs carry aria-label
+  assert.match(hubHtml, /id="byok-baseurl"[^>]*placeholder="https:\/\/api\.openai\.com\/v1"/);
+  assert.match(hubHtml, /id="hub-meeting-search"[^>]*aria-label=/);
+  assert.match(hubHtml, /id="hub-utt-search"[^>]*aria-label=/);
+  assert.match(hubHtml, /id="hub-note-speaker"[^>]*aria-label=/);
+  assert.match(hubHtml, /id="hub-note-text"[^>]*minlength="1"[^>]*aria-label=/);
+  const sidebarHtml = fs.readFileSync(path.join(root, "extension/sidebar.html"), "utf8");
+  assert.match(sidebarHtml, /id="sb-search"[^>]*aria-label=/);
+  assert.match(sidebarHtml, /id="sb-note-text"[^>]*minlength="1"[^>]*aria-label=/);
+});
+
+test("UX audit helpers: BYOK URL normalization, batch speaker rename, metadata recomputation & ordered-list exporters", async () => {
+  // BYOK URL normalization
+  assert.equal(normalizeByokBaseUrl("  api.openai.com/v1/ "), "https://api.openai.com/v1");
+  assert.equal(normalizeByokBaseUrl("api.openai.com:443/v1/"), "https://api.openai.com:443/v1");
+  assert.equal(normalizeByokBaseUrl("127.0.0.1:11434/"), "http://127.0.0.1:11434");
+  assert.equal(normalizeByokBaseUrl("localhost:11434"), "http://localhost:11434");
+  assert.equal(normalizeByokBaseUrl("https://api.deepseek.com/v1///"), "https://api.deepseek.com/v1");
+  // Explicit insecure HTTP or javascript: MUST NOT be silently upgraded to https://
+  assert.equal(normalizeByokBaseUrl("http://evil.example.com/v1"), "http://evil.example.com/v1");
+  assert.equal(extractOriginPattern(normalizeByokBaseUrl("http://evil.example.com/v1")), null);
+  assert.equal(extractOriginPattern(normalizeByokBaseUrl("javascript:alert(1)")), null);
+  assert.equal(extractOriginPattern(normalizeByokBaseUrl("api.openai.com/v1")), "https://api.openai.com/*");
+  assert.equal(extractOriginPattern(normalizeByokBaseUrl("127.0.0.1:11434")), "http://127.0.0.1/*");
+
+  // Batch speaker rename & metadata recomputation
+  const demo = createSampleMeetingBundle("en");
+  const renamed = renameSpeakerInUtterances(demo.utterances, "maya lin (pm)", "Maya Lin (VP)");
+  assert.ok(renamed.changed.length >= 2);
+  assert.equal(
+    renamed.utterances.some((u) => u.speaker === "Maya Lin (PM)"),
+    false,
+  );
+  const recomputed = recomputeMeetingMetadata(demo.meeting, renamed.utterances);
+  assert.ok(recomputed.participants.includes("Maya Lin (VP)"));
+  assert.equal(recomputed.participants.includes("Maya Lin (PM)"), false);
+  assert.equal(recomputed.utteranceCount, demo.utterances.length);
+
+  // Ordered lists & H4 headings in HTML and DOCX summaries
+  const listSummary = {
+    id: "sum_ol",
+    meetingId: demo.meeting.id,
+    provider: "openai" as const,
+    templateId: "executive" as const,
+    markdown: "#### Next Steps\n1. Confirm release build\n2. Publish checksums",
+    createdAt: Date.now(),
+  };
+  const html = exportInteractiveHtml({
+    meeting: demo.meeting,
+    utterances: demo.utterances,
+    summary: listSummary,
+  });
+  assert.match(html, /<h4>Next Steps<\/h4>/);
+  assert.match(html, /<ol>\s*<li>Confirm release build<\/li>\s*<li>Publish checksums<\/li>\s*<\/ol>/);
+  assert.match(html, /id="mj-search"[^>]*aria-label=/);
+
+  const docxBytes = await buildMeetingDocx({
+    meeting: demo.meeting,
+    utterances: demo.utterances,
+    summary: listSummary,
+  });
+  const docXml = decodeUtf8((await readZipEntries(docxBytes)).get("word/document.xml")!);
+  assert.match(docXml, /Next Steps/);
+  assert.match(docXml, /1\. Confirm release build/);
 });

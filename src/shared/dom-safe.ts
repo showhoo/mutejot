@@ -390,8 +390,8 @@ export function renderMarkdownToFragment(markdown: string): DocumentFragment {
       continue;
     }
 
-    // Headings
-    const hMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+    // Headings (# to ####)
+    const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
     if (hMatch) {
       const level = hMatch[1]!.length;
       const tag = level === 1 ? "h2" : level === 2 ? "h3" : "h4";
@@ -436,6 +436,20 @@ export function renderMarkdownToFragment(markdown: string): DocumentFragment {
       frag.appendChild(
         el("div", { className: "md-table-wrap" }, el("table", { className: "md-table" }, el("thead", null, theadRow), tbody)),
       );
+      continue;
+    }
+
+    // Ordered list (1. item)
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const ol = el("ol", { className: "md-list md-olist" });
+      while (i < lines.length && /^\d+\.\s+/.test((lines[i] ?? "").trim())) {
+        const itemRaw = (lines[i] ?? "").trim().replace(/^\d+\.\s+/, "");
+        const li = el("li");
+        appendInlineMarkdown(li, itemRaw);
+        ol.appendChild(li);
+        i++;
+      }
+      frag.appendChild(ol);
       continue;
     }
 

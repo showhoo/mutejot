@@ -161,6 +161,7 @@ export type RuntimeMessage =
       speaker: string;
       text: string;
       tag: UtteranceTag;
+      lang?: UiLanguage;
     }
   | {
       type: "MUTEJOT_OPEN_HUB";
@@ -182,14 +183,14 @@ export type RuntimeMessage =
   | {
       type: "MUTEJOT_NOTIFY_UPDATE";
       meetingId?: string;
-      reason: "caption" | "state" | "tag" | "delete" | "summary";
+      reason: "caption" | "state" | "tag" | "delete" | "summary" | "edit";
       utteranceId?: string;
       tag?: UtteranceTag;
     }
   | {
       type: "MUTEJOT_BROADCAST_UPDATE";
       meetingId?: string;
-      reason: "caption" | "state" | "tag" | "delete" | "summary";
+      reason: "caption" | "state" | "tag" | "delete" | "summary" | "edit";
     };
 
 export interface RuntimeResponse<T = unknown> {

@@ -214,6 +214,63 @@ export async function putMeetingAndUtterances(
   await txDone(tx);
 }
 
+/**
+ * Pure helper that recomputes a meeting's participant list, utterance count,
+ * and word count from its current utterances without mutating the original object.
+ */
+export function recomputeMeetingMetadata(
+  meeting: MeetingRecord,
+  utterances: readonly UtteranceRecord[],
+): MeetingRecord {
+  const participants = Array.from(new Set(utterances.map((u) => u.speaker).filter(Boolean)));
+  const wordCount = utterances.reduce((sum, u) => sum + countWords(u.text), 0);
+  return {
+    ...meeting,
+    participants,
+    utteranceCount: utterances.length,
+    wordCount,
+  };
+}
+
+/**
+ * Atomically deletes a single utterance and updates the parent meeting metadata in one transaction.
+ */
+export async function deleteUtteranceAndUpdateMeeting(
+  meeting: MeetingRecord,
+  utteranceId: string,
+): Promise<void> {
+  const db = await openMeetingDb();
+  const tx = db.transaction(["meetings", "utterances"], "readwrite");
+  tx.objectStore("utterances").delete(utteranceId);
+  tx.objectStore("meetings").put({
+    ...meeting,
+    url: sanitizeMeetingUrl(meeting.url),
+  });
+  await txDone(tx);
+}
+
+/**
+ * Pure helper that batch-renames every matching speaker (case-insensitive) across a meeting's utterances.
+ */
+export function renameSpeakerInUtterances(
+  utterances: readonly UtteranceRecord[],
+  oldSpeaker: string,
+  newSpeaker: string,
+): { utterances: UtteranceRecord[]; changed: UtteranceRecord[] } {
+  const targetKey = normalizeSpeakerName(oldSpeaker).toLowerCase();
+  const cleanNext = normalizeSpeakerName(newSpeaker);
+  const changed: UtteranceRecord[] = [];
+  const nextList = utterances.map((u) => {
+    if (normalizeSpeakerName(u.speaker).toLowerCase() === targetKey) {
+      const updated: UtteranceRecord = { ...u, speaker: cleanNext };
+      changed.push(updated);
+      return updated;
+    }
+    return u;
+  });
+  return { utterances: nextList, changed };
+}
+
 export async function listUtterancesByMeeting(meetingId: string): Promise<UtteranceRecord[]> {
   const db = await openMeetingDb();
   const tx = db.transaction(["utterances"], "readonly");

@@ -30,13 +30,15 @@
       </div>
       <div id="active-title" class="live-meeting-title">Waiting for meeting captions...</div>
       <div id="active-stats" class="stats-row"></div>
+      <p id="idle-guide" class="idle-guide" hidden></p>
       <div id="cc-nudge" class="nudge-banner" hidden></div>
 
       <div class="action-grid">
-        <button id="btn-toggle-capture" class="btn btn-primary" type="button">Pause</button>
+        <button id="btn-toggle-capture" class="btn btn-primary" type="button" aria-pressed="false">Pause</button>
         <button id="btn-highlight" class="btn" type="button">⭐ Highlight</button>
         <button id="btn-action" class="btn" type="button">✅ Action</button>
         <button id="btn-sidebar" class="btn" type="button">Open Sidebar</button>
+        <button id="btn-quick-demo" class="btn btn-primary" type="button" hidden>Load Demo in Vault</button>
       </div>
     </section>
 

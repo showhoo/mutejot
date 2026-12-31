@@ -253,7 +253,7 @@ export class CaptionMerger {
         return { action: "ignored", utterance: null };
       }
 
-      if (deltaMs >= 0 && deltaMs <= this.windowMs) {
+      if (deltaMs >= -2_000 && deltaMs <= this.windowMs) {
         const prevNorm = stripPunctuationForCompare(latest.text);
         const hasCjk = CJK_TEST_RE.test(prevNorm) || CJK_TEST_RE.test(nextNorm);
 

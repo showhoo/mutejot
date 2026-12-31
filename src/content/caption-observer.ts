@@ -140,6 +140,14 @@ button.icon-btn {
   font-size: 11px;
   white-space: nowrap;
 }
+[hidden] {
+  display: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  button {
+    transition: none;
+  }
+}
 `;
 
 function initCaptionObserver(): void {
@@ -206,17 +214,65 @@ function initCaptionObserver(): void {
     }, 2200);
   }
 
+  // Persistent Closed Shadow DOM nodes so live caption updates NEVER destroy buttons mid-click or steal keyboard focus!
+  interface PillRefs {
+    mode: "expanded" | "collapsed";
+    lang: UiLanguage;
+    dot: HTMLElement;
+    status: HTMLElement;
+    meta?: HTMLElement;
+    toast?: HTMLElement;
+    pauseBtn?: HTMLButtonElement;
+  }
+  let pillRefs: PillRefs | null = null;
+
+  function updatePillInPlace(refs: PillRefs): void {
+    const dotClass = paused ? "dot paused" : captionsDetected ? "dot" : "dot cc-off";
+    refs.dot.className = dotClass;
+
+    if (refs.mode === "collapsed") {
+      refs.status.textContent = t(lang, "hudBrandCollapsed");
+      return;
+    }
+
+    const statusLabel = paused
+      ? t(lang, "hudPaused")
+      : captionsDetected
+        ? t(lang, "hudLive")
+        : t(lang, "hudTurnOnCc");
+
+    refs.status.className = captionsDetected || paused ? "status" : "nudge";
+    refs.status.textContent = statusLabel;
+    if (refs.meta) {
+      refs.meta.textContent = `${speakerCount} ${t(lang, "speakersUnit")} · ${utteranceCount} ${t(lang, "utterancesUnit")}`;
+    }
+    if (refs.toast) {
+      refs.toast.textContent = flashMessage;
+      refs.toast.hidden = !flashMessage;
+    }
+    if (refs.pauseBtn) {
+      refs.pauseBtn.textContent = paused ? `▶ ${t(lang, "resume")}` : `⏸ ${t(lang, "pause")}`;
+      refs.pauseBtn.setAttribute("aria-pressed", String(paused));
+    }
+  }
+
   function renderPill(): void {
+    const desiredMode: "expanded" | "collapsed" = collapsed ? "collapsed" : "expanded";
+    if (pillRefs && pillRefs.mode === desiredMode && pillRefs.lang === lang) {
+      updatePillInPlace(pillRefs);
+      return;
+    }
+
     clearChildren(pillContainer);
 
-    const dotClass = paused ? "dot paused" : captionsDetected ? "dot" : "dot cc-off";
-
     if (collapsed) {
+      const dot = el("span", { className: "dot", aria: { hidden: true } });
+      const status = el("span", { className: "status", text: t(lang, "hudBrandCollapsed") });
       const mini = el(
         "div",
         { className: "pill collapsed" },
-        el("span", { className: dotClass, aria: { hidden: true } }),
-        el("span", { className: "status", text: t(lang, "hudBrandCollapsed") }),
+        dot,
+        status,
         el("button", {
           type: "button",
           className: "icon-btn",
@@ -232,24 +288,41 @@ function initCaptionObserver(): void {
         }),
       );
       pillContainer.appendChild(mini);
+      pillRefs = { mode: "collapsed", lang, dot, status };
+      updatePillInPlace(pillRefs);
       return;
     }
 
-    const statusLabel = paused
-      ? t(lang, "hudPaused")
-      : captionsDetected
-        ? t(lang, "hudLive")
-        : t(lang, "hudTurnOnCc");
-
-    const metaText = `${speakerCount} ${t(lang, "speakersUnit")} · ${utteranceCount} ${t(lang, "utterancesUnit")}`;
+    const dot = el("span", { className: "dot", aria: { hidden: true } });
+    const status = el("span", { className: "status" });
+    const meta = el("span", { className: "meta" });
+    const toast = el("span", { className: "toast", role: "status", aria: { live: "polite" }, hidden: true });
+    const pauseBtn = el("button", {
+      type: "button",
+      aria: { pressed: paused },
+      on: {
+        click: async () => {
+          const res = await sendRuntimeMessage({
+            type: "MUTEJOT_TOGGLE_CAPTURE",
+            action: paused ? "resume" : "pause",
+          });
+          if (res.state) {
+            syncFromState(res.state);
+          } else {
+            paused = !paused;
+            renderPill();
+          }
+        },
+      },
+    });
 
     const pill = el(
       "div",
       { className: "pill", role: "region", aria: { label: t(lang, "ariaHudControls") } },
-      el("span", { className: dotClass, aria: { hidden: true } }),
-      el("span", { className: captionsDetected || paused ? "status" : "nudge", text: statusLabel }),
-      el("span", { className: "meta", text: metaText }),
-      flashMessage ? el("span", { className: "toast", text: flashMessage }) : null,
+      dot,
+      status,
+      meta,
+      toast,
       el("span", { className: "sep", aria: { hidden: true } }),
       el("button", {
         type: "button",
@@ -271,24 +344,7 @@ function initCaptionObserver(): void {
           },
         },
       }),
-      el("button", {
-        type: "button",
-        text: paused ? `▶ ${t(lang, "resume")}` : `⏸ ${t(lang, "pause")}`,
-        on: {
-          click: async () => {
-            const res = await sendRuntimeMessage({
-              type: "MUTEJOT_TOGGLE_CAPTURE",
-              action: paused ? "resume" : "pause",
-            });
-            if (res.state) {
-              syncFromState(res.state);
-            } else {
-              paused = !paused;
-              renderPill();
-            }
-          },
-        },
-      }),
+      pauseBtn,
       el("button", {
         type: "button",
         text: `▤ ${t(lang, "openHub")}`,
@@ -314,13 +370,22 @@ function initCaptionObserver(): void {
     );
 
     pillContainer.appendChild(pill);
+    pillRefs = { mode: "expanded", lang, dot, status, meta, toast, pauseBtn };
+    updatePillInPlace(pillRefs);
   }
 
   function syncFromState(state: ActiveSessionState): void {
-    paused = state.status === "paused";
-    utteranceCount = state.utteranceCount;
-    speakerCount = state.speakerCount;
-    if (state.captionsDetected) captionsDetected = true;
+    if (state.status === "idle") {
+      paused = false;
+      utteranceCount = 0;
+      speakerCount = 0;
+      captionsDetected = false;
+    } else {
+      paused = state.status === "paused";
+      utteranceCount = state.utteranceCount;
+      speakerCount = state.speakerCount;
+      captionsDetected = state.captionsDetected || state.utteranceCount > 0;
+    }
     host.hidden = !state.hudVisible;
     renderPill();
   }

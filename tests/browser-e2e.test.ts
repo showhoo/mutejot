@@ -486,21 +486,61 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
     assert.equal(observerResult.latestCaptions[1].speaker, "David Park");
 
     // ------------------------------------------------------------------------
-    // PART B: Live dist-chromium/hub.html + hub.js + real IndexedDB mutejot_db + <dialog> + Theme
+    // PART B: Live dist-chromium/hub.html + hub.js + real IndexedDB mutejot_db + <dialog> + Theme + UX flows
     // ------------------------------------------------------------------------
+    const hubMockScript = await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `
+        try { localStorage.setItem("mutejot_lang_v1", "en"); } catch {}
+        window.__mjBroadcastListeners = [];
+        window.chrome = {
+          runtime: {
+            onMessage: {
+              addListener(fn) { window.__mjBroadcastListeners.push(fn); },
+              removeListener() {}
+            },
+            sendMessage() { return Promise.resolve({ ok: true }); }
+          }
+        };
+      `,
+    });
     await cdp.send("Page.navigate", { url: `${baseUrl}/ext/hub.html` });
-    for (let i = 0; i < 80; i++) {
-      const ready = await cdp.evaluate<boolean>(
+    let hubReady = false;
+    for (let i = 0; i < 200; i++) {
+      hubReady = await cdp.evaluate<boolean>(
         'document.readyState === "complete" && document.documentElement.dataset.mutejotReady === "1"',
         false,
       );
-      if (ready) break;
+      if (hubReady) break;
       await sleep(75);
     }
+    assert.equal(hubReady, true, "Hub page must finish bootstrap (mutejotReady=1)");
+    await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: hubMockScript.identifier });
 
     const hubCheck = await cdp.evaluate<any>(
       `(async () => {
-        // 1. Click Load Demo -> persists real meeting into IndexedDB mutejot_db & renders summary
+        // 0. Fresh-install empty state (0 meetings): disabled controls + 3 welcome CTAs
+        const emptyUttSearchDisabled = document.getElementById("hub-utt-search").disabled;
+        const emptySumModeDisabled = document.getElementById("sum-mode").disabled;
+        const emptyDeleteDisabled = document.getElementById("hub-btn-delete").disabled;
+        const emptyWelcomeCtas = document.querySelectorAll("#hub-transcript-list .empty-state-actions button").length;
+
+        // 0b. Whitespace-only note fails cleanly with .field-error; 1-char CJK note ("好") succeeds & auto-creates meeting!
+        const noteText = document.getElementById("hub-note-text");
+        noteText.value = "   ";
+        noteText.dispatchEvent(new Event("input", { bubbles: true }));
+        document.getElementById("hub-note-submit").click();
+        const whitespaceErrorDisplay = getComputedStyle(document.getElementById("hub-note-error")).display;
+
+        noteText.value = "好";
+        noteText.dispatchEvent(new Event("input", { bubbles: true }));
+        document.getElementById("hub-note-submit").click();
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelectorAll("#hub-transcript-list .utterance-card").length === 1) break;
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        const oneCharCjkSaved = document.querySelector("#hub-transcript-list .utterance-text")?.textContent === "好";
+
+        // 1. Click Load Demo -> persists real meeting into IndexedDB mutejot_db & renders summary + Copy Summary bar
         document.getElementById("hub-btn-demo").click();
         for (let i = 0; i < 40; i++) {
           if (document.querySelectorAll("#hub-transcript-list .utterance-card").length >= 6) break;
@@ -510,6 +550,74 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
         const uttCards = document.querySelectorAll("#hub-transcript-list .utterance-card").length;
         const speakerBars = document.querySelectorAll("#hub-speaker-stats .speaker-bar-row").length;
         const summaryHeadings = document.querySelectorAll("#hub-summary-output .md-heading").length;
+        const copySummaryVisible = !document.getElementById("hub-summary-header").hidden;
+
+        // 1b. Filter feedback + filter preserved across MUTEJOT_BROADCAST_UPDATE + 1-click Clear filters
+        const uttSearch = document.getElementById("hub-utt-search");
+        uttSearch.value = "Ollama";
+        uttSearch.dispatchEvent(new Event("input", { bubbles: true }));
+        for (const fn of window.__mjBroadcastListeners || []) {
+          fn({ type: "MUTEJOT_BROADCAST_UPDATE", reason: "caption" });
+        }
+        await new Promise((r) => setTimeout(r, 120));
+        const searchPreservedAfterBroadcast = uttSearch.value === "Ollama";
+        const filterStatusVisible = !document.getElementById("hub-filter-status").hidden;
+        const filteredOllamaCount = document.querySelectorAll("#hub-transcript-list .utterance-card").length;
+
+        uttSearch.value = "zzz_definitely_no_match";
+        uttSearch.dispatchEvent(new Event("input", { bubbles: true }));
+        const zeroMatchClearBtn = document.querySelector("#hub-transcript-list .empty-state-actions button");
+        const hasZeroMatchClearBtn = Boolean(zeroMatchClearBtn);
+        if (zeroMatchClearBtn) zeroMatchClearBtn.click();
+        const afterClearCount = document.querySelectorAll("#hub-transcript-list .utterance-card").length;
+
+        // 1c. Inline Edit line (survives live broadcast!) + Delete line + Batch Rename Speaker
+        const firstCard = document.querySelector("#hub-transcript-list .utterance-card");
+        const editBtn = firstCard.querySelector('button[data-action="edit"]');
+        editBtn.click();
+        const editTextarea = document.querySelector("#hub-transcript-list .utt-edit-box textarea");
+        editTextarea.value = "Morning everyone! Updated inline note check.";
+        for (const fn of window.__mjBroadcastListeners || []) {
+          fn({ type: "MUTEJOT_BROADCAST_UPDATE", reason: "caption" });
+        }
+        await new Promise((r) => setTimeout(r, 100));
+        const editBoxSurvivedBroadcast =
+          document.querySelector("#hub-transcript-list .utt-edit-box textarea")?.value ===
+          "Morning everyone! Updated inline note check.";
+        document.querySelector("#hub-transcript-list .utt-edit-actions .btn-primary").click();
+        await new Promise((r) => setTimeout(r, 120));
+        const editedLineText = document.querySelector("#hub-transcript-list .utterance-text")?.textContent;
+
+        // Batch rename Maya Lin (PM) -> Maya Lin (VP)
+        document.querySelector("#hub-transcript-list .speaker-name-btn").click();
+        const dlgRename = document.getElementById("dlg-rename-speaker");
+        const renameDialogOpen = dlgRename.open;
+        const renameInput = document.getElementById("rename-speaker-input");
+        renameInput.value = "Maya Lin (VP)";
+        renameInput.dispatchEvent(new Event("input", { bubbles: true }));
+        document.getElementById("dlg-rename-save").click();
+        await new Promise((r) => setTimeout(r, 150));
+        const renamedSpeakersCount = [...document.querySelectorAll("#hub-transcript-list .speaker-name-btn")]
+          .filter((b) => b.textContent === "Maya Lin (VP)").length;
+
+        // Delete last utterance line
+        const countBeforeDelete = document.querySelectorAll("#hub-transcript-list .utterance-card").length;
+        const delBtns = document.querySelectorAll('#hub-transcript-list button[data-action="delete"]');
+        delBtns[delBtns.length - 1].click();
+        await new Promise((r) => setTimeout(r, 150));
+        const countAfterDelete = document.querySelectorAll("#hub-transcript-list .utterance-card").length;
+
+        // Switch from Demo (startedAt = now-14m, index 1) to Manual Note (newest, index 0) and back to Demo -> persisted summary reloads!
+        const beforeSwitchItems = document.querySelectorAll("#hub-meeting-list .meeting-item");
+        if (beforeSwitchItems.length >= 2) {
+          beforeSwitchItems[0].click();
+          await new Promise((r) => setTimeout(r, 150));
+          const afterFirstSwitch = document.querySelectorAll("#hub-meeting-list .meeting-item");
+          afterFirstSwitch[1].click();
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        const summaryReloadedAfterSwitch =
+          document.querySelectorAll("#hub-summary-output .md-heading").length >= 2;
 
         // 2. Test 3-state theme toggle (auto -> light -> dark -> auto)
         const themeBtn = document.getElementById("hub-btn-theme");
@@ -522,38 +630,84 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
         themeBtn.click();
         const theme3 = document.documentElement.getAttribute("data-theme");
 
-        // 3. Test native <dialog> BYOK modal open + invalid URL submit validation + close + returnValue reset
-        document.getElementById("hub-btn-byok").click();
+        // 3. Test BYOK mode hint + missing-config redirect (toast hidden, message inside modal) + URL normalization + validation + close
+        const sumMode = document.getElementById("sum-mode");
+        sumMode.value = "byok";
+        sumMode.dispatchEvent(new Event("change", { bubbles: true }));
+        const byokHintVisible = !document.getElementById("sum-byok-hint").hidden;
+        document.getElementById("sum-generate").click();
         const dlg = document.getElementById("dlg-byok");
         const dialogOpen = dlg.open;
+        const toastHiddenWhileDialogOpen = document.getElementById("hub-toast").hidden;
+        const byokInlineNoticeVisible = !document.getElementById("byok-test-status").hidden;
+
+        // Test bare-host normalization on blur ("  api.openai.com/v1/  " -> "https://api.openai.com/v1")
         const baseInput = document.getElementById("byok-baseurl");
+        baseInput.value = "  api.openai.com/v1/  ";
+        baseInput.dispatchEvent(new Event("input", { bubbles: true }));
+        baseInput.dispatchEvent(new Event("blur", { bubbles: true }));
+        const normalizedUrlValue = baseInput.value;
+
+        // Test invalid URL submit validation
         baseInput.value = "not-a-valid-url";
+        baseInput.dispatchEvent(new Event("input", { bubbles: true }));
         document.getElementById("dlg-byok-save").click();
         const ariaInvalidAfterSubmit = baseInput.getAttribute("aria-invalid");
         const describedByAfterSubmit = baseInput.getAttribute("aria-describedby") || "";
+
+        // Clear Key shows feedback INSIDE dialog (not behind backdrop!)
+        document.getElementById("btn-clear-key").click();
+        await new Promise((r) => setTimeout(r, 60));
+        const clearKeyToastStillHidden = document.getElementById("hub-toast").hidden;
+
         document.getElementById("dlg-byok-cancel").click();
         await new Promise((r) => setTimeout(r, 30));
         const byokReturnValueAfterClose = dlg.returnValue;
 
-        // 4. Verify hidden Stop button stays display:none when idle, and note form .field-error appears on invalid submit
+        // 4. Verify hidden Stop button stays display:none when idle, and note form .field-error appears on empty submit
         const cancelBtnDisplay = getComputedStyle(document.getElementById("sum-cancel")).display;
+        noteText.value = "";
         document.getElementById("hub-note-submit").click();
         const noteErrorDisplay = getComputedStyle(document.getElementById("hub-note-error")).display;
 
         return {
+          emptyUttSearchDisabled,
+          emptySumModeDisabled,
+          emptyDeleteDisabled,
+          emptyWelcomeCtas,
+          whitespaceErrorDisplay,
+          oneCharCjkSaved,
           uttCards,
           speakerBars,
           summaryHeadings,
+          copySummaryVisible,
+          searchPreservedAfterBroadcast,
+          filterStatusVisible,
+          filteredOllamaCount,
+          hasZeroMatchClearBtn,
+          afterClearCount,
+          editBoxSurvivedBroadcast,
+          editedLineText,
+          renameDialogOpen,
+          renamedSpeakersCount,
+          countBeforeDelete,
+          countAfterDelete,
+          summaryReloadedAfterSwitch,
           theme1,
           meta1,
           theme2,
           meta2,
           theme3,
+          byokHintVisible,
           dialogOpen,
+          toastHiddenWhileDialogOpen,
+          byokInlineNoticeVisible,
+          normalizedUrlValue,
           dialogClosedAfterCancel: !dlg.open,
           byokReturnValueAfterClose,
           ariaInvalidAfterSubmit,
           describedByAfterSubmit,
+          clearKeyToastStillHidden,
           cancelBtnDisplay,
           noteErrorDisplay
         };
@@ -563,21 +717,116 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
 
     assert.deepEqual(cdp.runtimeExceptions, [], "Expected zero browser Runtime exceptions");
     assert.deepEqual(cdp.consoleErrors, [], "Expected zero browser console/log errors");
+    assert.equal(hubCheck.emptyUttSearchDisabled, true);
+    assert.equal(hubCheck.emptySumModeDisabled, true);
+    assert.equal(hubCheck.emptyDeleteDisabled, true);
+    assert.equal(hubCheck.emptyWelcomeCtas, 3);
+    assert.notEqual(hubCheck.whitespaceErrorDisplay, "none");
+    assert.equal(hubCheck.oneCharCjkSaved, true);
     assert.ok(hubCheck.uttCards >= 6, `Expected >= 6 rendered demo utterances, got ${hubCheck.uttCards}`);
     assert.ok(hubCheck.speakerBars >= 3, `Expected >= 3 speaker share bars, got ${hubCheck.speakerBars}`);
     assert.ok(hubCheck.summaryHeadings >= 2, `Expected rendered safe Markdown summary headings`);
+    assert.equal(hubCheck.copySummaryVisible, true);
+    assert.equal(hubCheck.searchPreservedAfterBroadcast, true);
+    assert.equal(hubCheck.filterStatusVisible, true);
+    assert.ok(hubCheck.filteredOllamaCount >= 1 && hubCheck.filteredOllamaCount < hubCheck.uttCards);
+    assert.equal(hubCheck.hasZeroMatchClearBtn, true);
+    assert.equal(hubCheck.afterClearCount, hubCheck.uttCards);
+    assert.equal(hubCheck.editBoxSurvivedBroadcast, true);
+    assert.equal(hubCheck.editedLineText, "Morning everyone! Updated inline note check.");
+    assert.equal(hubCheck.renameDialogOpen, true);
+    assert.ok(hubCheck.renamedSpeakersCount >= 2);
+    assert.equal(hubCheck.countAfterDelete, hubCheck.countBeforeDelete - 1);
+    assert.equal(hubCheck.summaryReloadedAfterSwitch, true);
     assert.equal(hubCheck.theme1, "light");
     assert.equal(hubCheck.meta1, "light");
     assert.equal(hubCheck.theme2, "dark");
     assert.equal(hubCheck.meta2, "dark");
     assert.equal(hubCheck.theme3, null);
+    assert.equal(hubCheck.byokHintVisible, true);
     assert.equal(hubCheck.dialogOpen, true);
+    assert.equal(hubCheck.toastHiddenWhileDialogOpen, true);
+    assert.equal(hubCheck.byokInlineNoticeVisible, true);
+    assert.equal(hubCheck.normalizedUrlValue, "https://api.openai.com/v1");
     assert.equal(hubCheck.dialogClosedAfterCancel, true);
     assert.equal(hubCheck.byokReturnValueAfterClose, "");
     assert.equal(hubCheck.ariaInvalidAfterSubmit, "true");
     assert.match(hubCheck.describedByAfterSubmit, /err-byok-baseurl/);
+    assert.equal(hubCheck.clearKeyToastStillHidden, true);
     assert.equal(hubCheck.cancelBtnDisplay, "none");
     assert.notEqual(hubCheck.noteErrorDisplay, "none");
+
+    // ------------------------------------------------------------------------
+    // PART B2: Popup Idle State & Sidebar Language-Synced Summary Drawer + Filter Clear
+    // ------------------------------------------------------------------------
+    await cdp.send("Page.navigate", { url: `${baseUrl}/ext/popup.html` });
+    for (let i = 0; i < 60; i++) {
+      const ready = await cdp.evaluate<boolean>(
+        'document.readyState === "complete" && Boolean(document.getElementById("idle-guide"))',
+        false,
+      );
+      if (ready) break;
+      await sleep(60);
+    }
+    await sleep(150);
+    const popupCheck = await cdp.evaluate<any>(
+      `(() => ({
+        idleGuideVisible: !document.getElementById("idle-guide").hidden,
+        statsHiddenInIdle: document.getElementById("active-stats").hidden,
+        pauseHiddenInIdle: document.getElementById("btn-toggle-capture").hidden,
+        highlightHiddenInIdle: document.getElementById("btn-highlight").hidden,
+        actionHiddenInIdle: document.getElementById("btn-action").hidden,
+        quickDemoVisibleInIdle: !document.getElementById("btn-quick-demo").hidden,
+        sidebarEnabled: !document.getElementById("btn-sidebar").disabled,
+        recentItemsCount: document.querySelectorAll("#recent-list .meeting-item").length
+      }))()`,
+      false,
+    );
+    assert.equal(popupCheck.idleGuideVisible, true);
+    assert.equal(popupCheck.statsHiddenInIdle, true);
+    assert.equal(popupCheck.pauseHiddenInIdle, true);
+    assert.equal(popupCheck.highlightHiddenInIdle, true);
+    assert.equal(popupCheck.actionHiddenInIdle, true);
+    assert.equal(popupCheck.quickDemoVisibleInIdle, true);
+    assert.equal(popupCheck.sidebarEnabled, true);
+    assert.ok(popupCheck.recentItemsCount >= 1);
+
+    await cdp.send("Page.navigate", { url: `${baseUrl}/ext/sidebar.html` });
+    for (let i = 0; i < 60; i++) {
+      const ready = await cdp.evaluate<boolean>(
+        'document.readyState === "complete" && document.querySelectorAll("#sb-transcript .utterance-card").length >= 1',
+        false,
+      );
+      if (ready) break;
+      await sleep(60);
+    }
+    const sidebarCheck = await cdp.evaluate<any>(
+      `(async () => {
+        document.getElementById("sb-btn-summary").click();
+        await new Promise((r) => setTimeout(r, 80));
+        const enSummaryText = document.getElementById("sb-summary-body").textContent || "";
+
+        // Switch language while summary drawer is open -> summary body MUST re-render in Chinese!
+        document.getElementById("sb-btn-lang").click();
+        await new Promise((r) => setTimeout(r, 80));
+        const zhSummaryText = document.getElementById("sb-summary-body").textContent || "";
+
+        // Search zero-match -> shows Clear filters CTA -> click restores lines
+        const sbSearch = document.getElementById("sb-search");
+        sbSearch.value = "zzz_missing_term";
+        sbSearch.dispatchEvent(new Event("input", { bubbles: true }));
+        const hasSbClearBtn = Boolean(document.querySelector("#sb-transcript .empty-state-actions button"));
+        document.getElementById("sb-btn-clear-filters").click();
+        const restoredCount = document.querySelectorAll("#sb-transcript .utterance-card").length;
+
+        return { enSummaryText, zhSummaryText, hasSbClearBtn, restoredCount };
+      })()`,
+      true,
+    );
+    assert.match(sidebarCheck.enSummaryText, /100% Offline Summary/);
+    assert.match(sidebarCheck.zhSummaryText, /100% 本地离线纪要/);
+    assert.equal(sidebarCheck.hasSbClearBtn, true);
+    assert.ok(sidebarCheck.restoredCount >= 1);
 
     // ------------------------------------------------------------------------
     // PART C: Live Exported Interactive HTML (Zero XSS + Interactive Search/Speaker/Tag/Theme Filters)

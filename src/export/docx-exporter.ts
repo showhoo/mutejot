@@ -11,6 +11,7 @@ import { escapeXml } from "../shared/dom-safe.js";
 import { getPlatformLabel, getTagLabel } from "../shared/i18n.js";
 import {
   formatDuration,
+  formatIsoDate,
   formatRelativeTime,
   type MeetingRecord,
   type SpeakerStat,
@@ -180,6 +181,8 @@ function buildSpeakerTableXml(stats: readonly SpeakerStat[], isZh: boolean): str
     })
     .join("\n");
 
+  const gridCols = widths.map((w) => `<w:gridCol w:w="${w}"/>`).join("");
+
   return [
     "<w:tbl>",
     "  <w:tblPr>",
@@ -193,10 +196,18 @@ function buildSpeakerTableXml(stats: readonly SpeakerStat[], isZh: boolean): str
     '      <w:insideV w:val="single" w:sz="4" w:space="0" w:color="E2E8F0"/>',
     "    </w:tblBorders>",
     "  </w:tblPr>",
+    `  <w:tblGrid>${gridCols}</w:tblGrid>`,
     headerRow,
     bodyRows,
     "</w:tbl>",
   ].join("\n");
+}
+
+function stripInlineMarkdownSyntax(text: string): string {
+  return text
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*(?!\s)([^*]+)(?<!\s)\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1");
 }
 
 function appendSummaryParagraphs(bodyParts: string[], markdown: string): void {
@@ -204,21 +215,24 @@ function appendSummaryParagraphs(bodyParts: string[], markdown: string): void {
   for (const raw of lines) {
     const trimmed = raw.trim();
     if (!trimmed || trimmed === "---" || /^\|[\s:|-]+\|?$/.test(trimmed)) continue;
+    // Skip raw pipe-delimited Markdown table rows (structured OOXML Speaker Table is rendered cleanly below)
+    if (trimmed.startsWith("|") && trimmed.endsWith("|")) continue;
     const hMatch = /^#{1,3}\s+(.+)$/.exec(trimmed);
     if (hMatch) {
-      bodyParts.push(paragraphXml(hMatch[1]!.replace(/\*\*/g, ""), "Heading2"));
+      bodyParts.push(paragraphXml(stripInlineMarkdownSyntax(hMatch[1]!), "Heading2"));
       continue;
     }
     if (/^[-*]\s+/.test(trimmed)) {
-      const cleaned = trimmed
-        .replace(/^[-*]\s+\[\s\]\s+/, "☐ ")
-        .replace(/^[-*]\s+\[[xX]\]\s+/, "☑ ")
-        .replace(/^[-*]\s+/, "• ")
-        .replace(/\*\*/g, "");
+      const cleaned = stripInlineMarkdownSyntax(
+        trimmed
+          .replace(/^[-*]\s+\[\s\]\s+/, "☐ ")
+          .replace(/^[-*]\s+\[[xX]\]\s+/, "☑ ")
+          .replace(/^[-*]\s+/, "• "),
+      );
       bodyParts.push(paragraphXml(cleaned, "BulletItem"));
       continue;
     }
-    bodyParts.push(paragraphXml(trimmed.replace(/^>\s*/, "").replace(/\*\*/g, ""), "Normal"));
+    bodyParts.push(paragraphXml(stripInlineMarkdownSyntax(trimmed.replace(/^>\s*/, "")), "Normal"));
   }
 }
 
@@ -227,7 +241,7 @@ export function buildMeetingDocumentXml(input: BuildMeetingDocxInput): string {
   const lang: UiLanguage = input.lang ?? meeting.language;
   const isZh = lang === "zh-CN";
   const analysis = analyzeMeetingOffline(utterances);
-  const dateLabel = new Date(meeting.startedAt).toISOString().slice(0, 10);
+  const dateLabel = formatIsoDate(meeting.startedAt);
   const maxRelSec = utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
   const durationLabel = formatDuration(meeting.startedAt, meeting.endedAt, maxRelSec);
 

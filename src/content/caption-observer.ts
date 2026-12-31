@@ -8,7 +8,12 @@
  */
 import { clearChildren, el } from "../shared/dom-safe.js";
 import { detectDefaultLanguage, t } from "../shared/i18n.js";
-import { sendRuntimeMessage } from "../shared/platform.js";
+import {
+  extractMeetingRoute,
+  loadLanguagePreference,
+  sendRuntimeMessage,
+  subscribeLanguagePreference,
+} from "../shared/platform.js";
 import type {
   ActiveSessionState,
   ExtractedCaption,
@@ -145,7 +150,7 @@ function initCaptionObserver(): void {
 
   win.__mutejotObserverInstalled = true;
 
-  const lang: UiLanguage = detectDefaultLanguage();
+  let lang: UiLanguage = detectDefaultLanguage();
   let paused = false;
   let collapsed = false;
   let captionsDetected = false;
@@ -155,7 +160,25 @@ function initCaptionObserver(): void {
   let flashTimer: ReturnType<typeof setTimeout> | null = null;
   let lastPayloadFingerprint = "";
   let lastSentAt = 0;
-  let rafScheduled = false;
+  let currentRoute = extractMeetingRoute(window.location.href);
+  let rafId: number | null = null;
+  let throttleTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingScan = false;
+  const SCAN_THROTTLE_MS = 180;
+
+  // Load persisted UI language preference & react to live language toggles
+  void loadLanguagePreference(lang).then((savedLang) => {
+    if (savedLang !== lang) {
+      lang = savedLang;
+      renderPill();
+    }
+  });
+  subscribeLanguagePreference((nextLang) => {
+    if (nextLang !== lang) {
+      lang = nextLang;
+      renderPill();
+    }
+  });
 
   // Mount Closed Shadow DOM pill (zero host CSS leakage!)
   const host = document.createElement("div");
@@ -193,7 +216,7 @@ function initCaptionObserver(): void {
         "div",
         { className: "pill collapsed" },
         el("span", { className: dotClass, aria: { hidden: true } }),
-        el("span", { className: "status", text: "MuteJot" }),
+        el("span", { className: "status", text: t(lang, "hudBrandCollapsed") }),
         el("button", {
           type: "button",
           className: "icon-btn",
@@ -218,11 +241,11 @@ function initCaptionObserver(): void {
         ? t(lang, "hudLive")
         : t(lang, "hudTurnOnCc");
 
-    const metaText = `${speakerCount} ${t(lang, "speakersUnit")} · ${utteranceCount}`;
+    const metaText = `${speakerCount} ${t(lang, "speakersUnit")} · ${utteranceCount} ${t(lang, "utterancesUnit")}`;
 
     const pill = el(
       "div",
-      { className: "pill", role: "region", aria: { label: "MuteJot Live Caption Controls" } },
+      { className: "pill", role: "region", aria: { label: t(lang, "ariaHudControls") } },
       el("span", { className: dotClass, aria: { hidden: true } }),
       el("span", { className: captionsDetected || paused ? "status" : "nudge", text: statusLabel }),
       el("span", { className: "meta", text: metaText }),
@@ -306,7 +329,30 @@ function initCaptionObserver(): void {
     return captions.map((c) => `${c.nodeKey}|${c.speaker}|${c.text}`).join("\n");
   }
 
+  function handleRouteTransitionIfNeeded(): boolean {
+    const nextRoute = extractMeetingRoute(window.location.href);
+    if (!nextRoute || nextRoute === currentRoute) return false;
+    currentRoute = nextRoute;
+    lastPayloadFingerprint = "";
+    lastSentAt = 0;
+    captionsDetected = false;
+    utteranceCount = 0;
+    speakerCount = 0;
+    paused = false;
+    renderPill();
+    void sendRuntimeMessage({
+      type: "MUTEJOT_SESSION_HELLO",
+      platform: platform!,
+      title: extractMeetingTitle(platform!, document),
+      url: window.location.href,
+    }).then((res) => {
+      if (res?.state) syncFromState(res.state);
+    });
+    return true;
+  }
+
   function scanAndSend(forceStatus = false): void {
+    handleRouteTransitionIfNeeded();
     if (paused) return;
     const extraction = extractCaptionsFromDocument(platform!, document);
     const prevDetected = captionsDetected;
@@ -356,11 +402,22 @@ function initCaptionObserver(): void {
   }
 
   function scheduleScan(): void {
-    if (rafScheduled || paused) return;
-    rafScheduled = true;
-    window.requestAnimationFrame(() => {
-      rafScheduled = false;
+    if (paused) return;
+    if (throttleTimer !== null) {
+      pendingScan = true;
+      return;
+    }
+    if (rafId !== null) return;
+    rafId = window.requestAnimationFrame(() => {
+      rafId = null;
       scanAndSend(false);
+      throttleTimer = setTimeout(() => {
+        throttleTimer = null;
+        if (pendingScan) {
+          pendingScan = false;
+          scheduleScan();
+        }
+      }, SCAN_THROTTLE_MS);
     });
   }
 
@@ -393,7 +450,7 @@ function initCaptionObserver(): void {
   const observer = new MutationObserver((mutations) => {
     // Ignore mutations originating from our own host
     for (const m of mutations) {
-      if (m.target === host) continue;
+      if (m.target === host || host.contains(m.target)) continue;
       scheduleScan();
       break;
     }
@@ -407,7 +464,15 @@ function initCaptionObserver(): void {
     });
   }
 
-  // Gentle periodic check for CC status / late-mounted caption regions
+  const onRouteEvent = () => {
+    if (handleRouteTransitionIfNeeded()) {
+      scheduleScan();
+    }
+  };
+  window.addEventListener("popstate", onRouteEvent);
+  window.addEventListener("hashchange", onRouteEvent);
+
+  // Gentle periodic check for CC status, SPA route changes & late-mounted caption regions
   const pollTimer = window.setInterval(() => {
     mountHost();
     scanAndSend(false);
@@ -416,13 +481,18 @@ function initCaptionObserver(): void {
   // Initial scan in case captions were already active before content script ran
   scanAndSend(true);
 
-  // Clean up timer on page unload
+  // Clean up observer, timers, listeners, and rAF on page unload
   window.addEventListener(
     "pagehide",
     () => {
       observer.disconnect();
       window.clearInterval(pollTimer);
+      window.removeEventListener("popstate", onRouteEvent);
+      window.removeEventListener("hashchange", onRouteEvent);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (throttleTimer) clearTimeout(throttleTimer);
       if (flashTimer) clearTimeout(flashTimer);
+      win.__mutejotObserverInstalled = false;
     },
     { once: true },
   );

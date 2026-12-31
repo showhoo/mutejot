@@ -10,9 +10,11 @@
  *   keyboard shortcuts (`Alt+Shift+M` toggle capture, `Alt+Shift+H` quick highlight),
  *   and live updates to open Popup / Sidebar / Hub views.
  */
+import { detectMeetingPlatform } from "../content/platform-adapters.js";
 import { CaptionMerger } from "../core/caption-merger.js";
 import { sanitizeMeetingUrl } from "../shared/dom-safe.js";
 import { detectDefaultLanguage } from "../shared/i18n.js";
+import { extractMeetingRoute } from "../shared/platform.js";
 import {
   createId,
   type ActiveSessionState,
@@ -20,13 +22,16 @@ import {
   type MeetingRecord,
   type RuntimeMessage,
   type RuntimeResponse,
+  type UtteranceRecord,
   type UtteranceTag,
 } from "../shared/types.js";
 import {
   getMeeting,
+  isQuotaExceededError,
   listUtterancesByMeeting,
   putMeeting,
   putMeetingAndUtterance,
+  putMeetingAndUtterances,
   putUtterance,
 } from "../storage/meeting-db.js";
 
@@ -40,6 +45,7 @@ function createIdleState(): ActiveSessionState {
   return {
     tabId: null,
     meetingId: null,
+    meetingRoute: "",
     platform: null,
     title: "",
     status: "idle",
@@ -61,25 +67,71 @@ function serializeTask<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 async function loadActiveState(): Promise<ActiveSessionState> {
-  try {
-    const res = await ext?.storage?.local?.get?.(SESSION_STATE_KEY);
-    const saved = res?.[SESSION_STATE_KEY];
-    if (saved && typeof saved === "object") {
-      return { ...createIdleState(), ...saved };
+  // Prefer MV3 storage.session (survives SW/Event Page sleep, auto-clears on browser restart),
+  // falling back to storage.local for older environments.
+  for (const area of [ext?.storage?.session, ext?.storage?.local]) {
+    if (!area?.get) continue;
+    try {
+      const res = await area.get(SESSION_STATE_KEY);
+      const saved = res?.[SESSION_STATE_KEY];
+      if (saved && typeof saved === "object") {
+        return { ...createIdleState(), ...saved };
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
   return createIdleState();
 }
 
 async function saveActiveState(state: ActiveSessionState): Promise<void> {
+  for (const area of [ext?.storage?.session, ext?.storage?.local]) {
+    if (!area?.set) continue;
+    try {
+      await area.set({ [SESSION_STATE_KEY]: state });
+    } catch {
+      // ignore
+    }
+  }
+  await updateActionBadge(state);
+}
+
+async function finalizeMeetingIfPresent(meetingId: string | null): Promise<void> {
+  if (!meetingId) return;
   try {
-    await ext?.storage?.local?.set?.({ [SESSION_STATE_KEY]: state });
+    const existing = await getMeeting(meetingId);
+    if (existing && existing.status !== "ended") {
+      existing.status = "ended";
+      existing.endedAt = Date.now();
+      await putMeeting(existing);
+    }
   } catch {
     // ignore
   }
-  await updateActionBadge(state);
+}
+
+async function verifyActiveTabAlive(state: ActiveSessionState): Promise<ActiveSessionState> {
+  if (state.status === "idle" || typeof state.tabId !== "number" || !ext?.tabs?.get) {
+    return state;
+  }
+  try {
+    const tab = await ext.tabs.get(state.tabId);
+    if (tab && typeof tab.url === "string" && tab.url && !detectMeetingPlatform(tab.url)) {
+      await finalizeMeetingIfPresent(state.meetingId);
+      activeMerger = null;
+      const idle = createIdleState();
+      await saveActiveState(idle);
+      return idle;
+    }
+    return state;
+  } catch {
+    // Tracked meeting tab no longer exists (e.g., closed while worker was sleeping)
+    await finalizeMeetingIfPresent(state.meetingId);
+    activeMerger = null;
+    const idle = createIdleState();
+    await saveActiveState(idle);
+    return idle;
+  }
 }
 
 async function updateActionBadge(state: ActiveSessionState): Promise<void> {
@@ -154,17 +206,28 @@ async function ensureLiveMeeting(
   state: ActiveSessionState,
 ): Promise<{ state: ActiveSessionState; meeting: MeetingRecord; merger: CaptionMerger }> {
   const sanitizedUrl = sanitizeMeetingUrl(rawUrl);
+  const incomingRoute = extractMeetingRoute(sanitizedUrl);
 
-  // Reuse active meeting if same tab & not ended
+  // Reuse active meeting ONLY if same tab, not ended, AND same meeting URL route (handles SPA room changes!)
   if (state.meetingId && (state.tabId === tabId || state.tabId === null) && state.status !== "idle") {
     const existing = await getMeeting(state.meetingId);
     if (existing) {
-      const merger = await ensureMergerForMeeting(existing.id, existing.startedAt);
-      if (title && title !== existing.title && existing.title.endsWith("Call")) {
-        existing.title = title;
-        await putMeeting(existing);
+      const existingRoute = state.meetingRoute || extractMeetingRoute(existing.url);
+      const isDifferentRoom =
+        Boolean(incomingRoute && existingRoute) && incomingRoute !== existingRoute;
+
+      if (!isDifferentRoom) {
+        const merger = await ensureMergerForMeeting(existing.id, existing.startedAt);
+        if (title && title !== existing.title && existing.title.endsWith("Call")) {
+          existing.title = title;
+          await putMeeting(existing);
+        }
+        return { state, meeting: existing, merger };
       }
-      return { state, meeting: existing, merger };
+
+      // User joined a new meeting room in the same tab (SPA route change): finalize previous meeting cleanly!
+      await finalizeMeetingIfPresent(existing.id);
+      activeMerger = null;
     }
   }
 
@@ -192,6 +255,7 @@ async function ensureLiveMeeting(
   const nextState: ActiveSessionState = {
     tabId,
     meetingId,
+    meetingRoute: incomingRoute,
     platform,
     title: meeting.title,
     status: "live",
@@ -210,14 +274,25 @@ async function handleSessionHello(
   senderTabId: number | null,
 ): Promise<RuntimeResponse> {
   const state = await loadActiveState();
-  // If same tab already active, keep it; otherwise prepare live session
-  if (state.meetingId && state.tabId === senderTabId && state.status !== "idle") {
+  const incomingRoute = extractMeetingRoute(sanitizeMeetingUrl(msg.url));
+  const sameRoute =
+    !incomingRoute || !state.meetingRoute || incomingRoute === state.meetingRoute;
+
+  // If same tab and same meeting route is already active, keep it
+  if (state.meetingId && state.tabId === senderTabId && state.status !== "idle" && sameRoute) {
     return { ok: true, state };
+  }
+
+  // If same tab navigated to a new meeting room (SPA transition), finalize old meeting first
+  if (state.meetingId && state.tabId === senderTabId && !sameRoute) {
+    await finalizeMeetingIfPresent(state.meetingId);
+    activeMerger = null;
   }
 
   const nextState: ActiveSessionState = {
     tabId: senderTabId,
     meetingId: null,
+    meetingRoute: incomingRoute,
     platform: msg.platform,
     title: msg.title,
     status: "live",
@@ -241,46 +316,57 @@ async function handleCaptionEvent(
     return { ok: true, state: current };
   }
 
-  const { state, meeting, merger } = await ensureLiveMeeting(
-    senderTabId,
-    msg.platform,
-    msg.title,
-    msg.url,
-    current,
-  );
+  try {
+    const { state, meeting, merger } = await ensureLiveMeeting(
+      senderTabId,
+      msg.platform,
+      msg.title,
+      msg.url,
+      current,
+    );
 
-  let mutated = false;
-  for (const cap of msg.captions) {
-    const merged = merger.ingest({
-      speaker: cap.speaker,
-      text: cap.text,
-      timestampMs: msg.timestampMs,
-      nodeKey: cap.nodeKey,
-    });
-    if (merged.action !== "ignored" && merged.utterance) {
-      mutated = true;
+    const changedById = new Map<string, UtteranceRecord>();
+    for (const cap of msg.captions) {
+      const merged = merger.ingest({
+        speaker: cap.speaker,
+        text: cap.text,
+        timestampMs: msg.timestampMs,
+        nodeKey: cap.nodeKey,
+      });
+      if (merged.action !== "ignored" && merged.utterance) {
+        changedById.set(merged.utterance.id, merged.utterance);
+      }
+    }
+
+    const mutated = changedById.size > 0;
+    if (mutated) {
       meeting.participants = merger.getParticipants();
-      meeting.utteranceCount = merger.getUtterances().length;
+      meeting.utteranceCount = merger.getUtteranceCount();
       meeting.wordCount = merger.getTotalWordCount();
       meeting.status = "live";
-      await putMeetingAndUtterance(meeting, merged.utterance);
+      await putMeetingAndUtterances(meeting, Array.from(changedById.values()));
     }
-  }
 
-  const nextState: ActiveSessionState = {
-    ...state,
-    tabId: senderTabId ?? state.tabId,
-    title: meeting.title,
-    captionsDetected: msg.containerFound || msg.captions.length > 0,
-    utteranceCount: meeting.utteranceCount,
-    speakerCount: meeting.participants.length,
-  };
-  await saveActiveState(nextState);
+    const nextState: ActiveSessionState = {
+      ...state,
+      tabId: senderTabId ?? state.tabId,
+      title: meeting.title,
+      captionsDetected: msg.containerFound || msg.captions.length > 0,
+      utteranceCount: meeting.utteranceCount,
+      speakerCount: meeting.participants.length,
+    };
+    await saveActiveState(nextState);
 
-  if (mutated) {
-    broadcastUpdate("caption", meeting.id);
+    if (mutated) {
+      broadcastUpdate("caption", meeting.id);
+    }
+    return { ok: true, state: nextState };
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      return { ok: false, error: "Local browser storage quota exceeded", state: current };
+    }
+    throw err;
   }
-  return { ok: true, state: nextState };
 }
 
 async function handleToggleCapture(
@@ -382,7 +468,7 @@ async function handleAddManualUtterance(
   }
 
   meeting.participants = merger.getParticipants();
-  meeting.utteranceCount = merger.getUtterances().length;
+  meeting.utteranceCount = merger.getUtteranceCount();
   meeting.wordCount = merger.getTotalWordCount();
   await putMeetingAndUtterance(meeting, added);
 
@@ -447,8 +533,51 @@ ext?.runtime?.onMessage?.addListener?.(
             return;
           }
           case "MUTEJOT_GET_ACTIVE_STATE": {
-            const state = await loadActiveState();
+            const state = await serializeTask(async () => {
+              const raw = await loadActiveState();
+              return verifyActiveTabAlive(raw);
+            });
             sendResponse({ ok: true, state });
+            return;
+          }
+          case "MUTEJOT_MEETING_DELETED": {
+            const res = await serializeTask(async () => {
+              const state = await loadActiveState();
+              if (activeMerger?.meetingId === message.meetingId) {
+                activeMerger = null;
+              }
+              if (state.meetingId === message.meetingId) {
+                const idle = createIdleState();
+                await saveActiveState(idle);
+                await syncHudTab(state.tabId, idle);
+                broadcastUpdate("delete", message.meetingId);
+                return { ok: true, state: idle };
+              }
+              broadcastUpdate("delete", message.meetingId);
+              return { ok: true, state };
+            });
+            sendResponse(res);
+            return;
+          }
+          case "MUTEJOT_NOTIFY_UPDATE": {
+            const res = await serializeTask(async () => {
+              // Keep in-memory activeMerger in sync when tags/notes are edited in Hub/Sidebar
+              if (
+                message.meetingId &&
+                activeMerger &&
+                activeMerger.meetingId === message.meetingId
+              ) {
+                if (message.reason === "tag" && message.utteranceId && message.tag) {
+                  activeMerger.tagUtterance(message.utteranceId, message.tag);
+                } else if (message.reason === "caption") {
+                  // Force rehydrate on next live caption so manually added lines stay consistent
+                  activeMerger = null;
+                }
+              }
+              broadcastUpdate(message.reason, message.meetingId);
+              return { ok: true };
+            });
+            sendResponse(res);
             return;
           }
           case "MUTEJOT_TOGGLE_CAPTURE": {
@@ -501,7 +630,7 @@ ext?.commands?.onCommand?.addListener?.((command: string) => {
 });
 
 // ============================================================================
-// Tab Close Cleanup
+// Tab Close & Navigation Cleanup
 // ============================================================================
 ext?.tabs?.onRemoved?.addListener?.((closedTabId: number) => {
   void serializeTask(async () => {
@@ -511,6 +640,36 @@ ext?.tabs?.onRemoved?.addListener?.((closedTabId: number) => {
     }
   });
 });
+
+ext?.tabs?.onUpdated?.addListener?.(
+  (updatedTabId: number, changeInfo: { url?: string }) => {
+    const nextUrl = changeInfo?.url;
+    if (!nextUrl) return;
+    void serializeTask(async () => {
+      const state = await loadActiveState();
+      if (state.tabId !== updatedTabId || state.status === "idle") return;
+      const nextPlatform = detectMeetingPlatform(nextUrl);
+      if (!nextPlatform) {
+        await handleToggleCapture("stop");
+        return;
+      }
+      const nextRoute = extractMeetingRoute(sanitizeMeetingUrl(nextUrl));
+      if (nextRoute && state.meetingRoute && nextRoute !== state.meetingRoute) {
+        await finalizeMeetingIfPresent(state.meetingId);
+        activeMerger = null;
+        const resetState: ActiveSessionState = {
+          ...createIdleState(),
+          tabId: updatedTabId,
+          platform: nextPlatform,
+          meetingRoute: nextRoute,
+          status: "live",
+        };
+        await saveActiveState(resetState);
+        broadcastUpdate("state");
+      }
+    });
+  },
+);
 
 // Clear stale live badge on install/startup if no active tab exists
 ext?.runtime?.onStartup?.addListener?.(() => {

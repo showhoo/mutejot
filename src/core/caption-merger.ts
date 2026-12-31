@@ -19,10 +19,21 @@ export const DEFAULT_OVERLAP_THRESHOLD = 0.55;
 
 const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF]/g;
 const CJK_CHAR_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]/g;
+const CJK_TEST_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]/;
+const PUNCT_RE = /[.,!?;:'"()[\]{}，。！？；：、“”‘’（）【】—–\-·…]/g;
 
 export function normalizeCaptionText(raw: string): string {
   if (!raw || typeof raw !== "string") return "";
   return raw.replace(ZERO_WIDTH_RE, "").replace(/\s+/g, " ").trim();
+}
+
+function stripPunctuationForCompare(text: string): string {
+  return normalizeCaptionText(text)
+    .toLowerCase()
+    .replace(PUNCT_RE, " ")
+    .replace(/([\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF])\s+(?=[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function normalizeSpeakerName(raw: string): string {
@@ -45,17 +56,26 @@ export function countWords(text: string): number {
   return cjkCount + latinWords;
 }
 
+/**
+ * Tokenizes text into whitespace-delimited Latin words and overlapping CJK bigrams
+ * (character shingles) so unrelated short Chinese sentences do not falsely match
+ * longer utterances just by sharing common characters like「我/的/了/确」.
+ */
 function tokenizeForOverlap(text: string): string[] {
-  const lower = normalizeCaptionText(text)
-    .toLowerCase()
-    .replace(/[.,!?;:'"()[\]{}，。！？；：、“”‘’（）【】—–-]/g, " ");
+  const lower = stripPunctuationForCompare(text);
   const tokens: string[] = [];
-  for (const ch of lower) {
-    if (CJK_CHAR_RE.test(ch)) {
-      tokens.push(ch);
-      CJK_CHAR_RE.lastIndex = 0;
+
+  const cjkRuns = lower.match(/[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]+/g) ?? [];
+  for (const run of cjkRuns) {
+    if (run.length === 1) {
+      tokens.push(run);
+    } else {
+      for (let i = 0; i < run.length - 1; i++) {
+        tokens.push(run.slice(i, i + 2));
+      }
     }
   }
+
   const nonCjk = lower.replace(CJK_CHAR_RE, " ").trim();
   if (nonCjk) {
     for (const w of nonCjk.split(/\s+/)) {
@@ -66,27 +86,29 @@ function tokenizeForOverlap(text: string): string[] {
 }
 
 /**
- * Computes similarity overlap in [0, 1] combining common-prefix ratio and token overlap
- * so both incremental word growth and tail-word revisions are cleanly detected.
+ * Computes similarity overlap in [0, 1] combining common-prefix ratio and token/bigram overlap
+ * so both incremental word growth and tail-word revisions are cleanly detected in EN and CJK,
+ * while preventing short unrelated utterances from overwriting longer captions.
  */
 export function computeTextOverlap(prev: string, next: string): number {
-  const a = normalizeCaptionText(prev).toLowerCase();
-  const b = normalizeCaptionText(next).toLowerCase();
+  const a = stripPunctuationForCompare(prev);
+  const b = stripPunctuationForCompare(next);
   if (!a || !b) return 0;
   if (a === b) return 1;
-  if (b.startsWith(a) || a.startsWith(b)) {
+  if (b.startsWith(a)) {
     return 1;
   }
 
-  // Common character prefix ratio against shorter string
+  // Common character prefix ratio against shorter string (weighted down if b shrank drastically)
   const minLen = Math.min(a.length, b.length);
+  const maxLen = Math.max(a.length, b.length);
   let commonPrefix = 0;
   while (commonPrefix < minLen && a.charCodeAt(commonPrefix) === b.charCodeAt(commonPrefix)) {
     commonPrefix++;
   }
-  const prefixRatio = commonPrefix / minLen;
+  const prefixRatio = b.length >= a.length * 0.8 ? commonPrefix / minLen : commonPrefix / maxLen;
 
-  // Token overlap (Dice / containment ratio against smaller token set)
+  // Token / CJK-bigram overlap
   const tokA = tokenizeForOverlap(a);
   const tokB = tokenizeForOverlap(b);
   if (tokA.length === 0 || tokB.length === 0) {
@@ -106,9 +128,13 @@ export function computeTextOverlap(prev: string, next: string): number {
     }
   }
 
-  const containment = shared / Math.min(tokA.length, tokB.length);
   const dice = (2 * shared) / (tokA.length + tokB.length);
-  return Math.max(prefixRatio, containment * 0.9, dice);
+  // Only apply asymmetric containment when `next` is extending or nearly as long as `prev`
+  if (b.length >= a.length * 0.85) {
+    const containment = shared / Math.min(tokA.length, tokB.length);
+    return Math.max(prefixRatio, containment * 0.9, dice);
+  }
+  return Math.max(prefixRatio, dice);
 }
 
 export interface CaptionMergerOptions {
@@ -131,6 +157,10 @@ export class CaptionMerger {
   private readonly overlapThreshold: number;
   private utterances: UtteranceRecord[] = [];
   private lastUpdatedAtById = new Map<string, number>();
+  private wordCountById = new Map<string, number>();
+  private totalWordCount = 0;
+  private participantOrder: string[] = [];
+  private participantSet = new Set<string>();
 
   constructor(options: CaptionMergerOptions) {
     this.meetingId = options.meetingId;
@@ -141,7 +171,28 @@ export class CaptionMerger {
       this.utterances = options.initialUtterances.map((u) => ({ ...u }));
       for (const u of this.utterances) {
         this.lastUpdatedAtById.set(u.id, u.timestampMs);
+        const wc = countWords(u.text);
+        this.wordCountById.set(u.id, wc);
+        this.totalWordCount += wc;
+        if (u.speaker && !this.participantSet.has(u.speaker)) {
+          this.participantSet.add(u.speaker);
+          this.participantOrder.push(u.speaker);
+        }
       }
+    }
+  }
+
+  private updateWordCountFor(id: string, nextText: string): void {
+    const prev = this.wordCountById.get(id) ?? 0;
+    const next = countWords(nextText);
+    this.wordCountById.set(id, next);
+    this.totalWordCount += next - prev;
+  }
+
+  private recordParticipant(speaker: string): void {
+    if (speaker && !this.participantSet.has(speaker)) {
+      this.participantSet.add(speaker);
+      this.participantOrder.push(speaker);
     }
   }
 
@@ -149,20 +200,16 @@ export class CaptionMerger {
     return this.utterances.map((u) => ({ ...u }));
   }
 
+  getUtteranceCount(): number {
+    return this.utterances.length;
+  }
+
   getParticipants(): string[] {
-    const seen = new Set<string>();
-    for (const u of this.utterances) {
-      if (u.speaker) seen.add(u.speaker);
-    }
-    return Array.from(seen);
+    return [...this.participantOrder];
   }
 
   getTotalWordCount(): number {
-    let sum = 0;
-    for (const u of this.utterances) {
-      sum += countWords(u.text);
-    }
-    return sum;
+    return this.totalWordCount;
   }
 
   /**
@@ -175,6 +222,7 @@ export class CaptionMerger {
     const speaker = normalizeSpeakerName(raw.speaker);
     const ts = Number.isFinite(raw.timestampMs) ? raw.timestampMs : Date.now();
     const nodeKey = raw.nodeKey?.trim() || undefined;
+    const nextNorm = stripPunctuationForCompare(text);
 
     // 1. Check if matching an existing active nodeKey within window (Meet/Teams sometimes update penultimate block)
     if (nodeKey) {
@@ -187,6 +235,7 @@ export class CaptionMerger {
               return { action: "ignored", utterance: null };
             }
             candidate.text = text;
+            this.updateWordCountFor(candidate.id, text);
             this.lastUpdatedAtById.set(candidate.id, ts);
             return { action: "updated", utterance: { ...candidate } };
           }
@@ -205,29 +254,40 @@ export class CaptionMerger {
       }
 
       if (deltaMs >= 0 && deltaMs <= this.windowMs) {
-        const prevLower = latest.text.toLowerCase();
-        const nextLower = text.toLowerCase();
+        const prevNorm = stripPunctuationForCompare(latest.text);
+        const hasCjk = CJK_TEST_RE.test(prevNorm) || CJK_TEST_RE.test(nextNorm);
 
-        // Pure extension ("We need" -> "We need to ship")
-        if (nextLower.startsWith(prevLower)) {
+        // Pure extension ("We need" -> "We need to ship", or punctuation insertion in CJK)
+        if (nextNorm && prevNorm && nextNorm.startsWith(prevNorm)) {
           latest.text = text;
           if (nodeKey) latest.nodeKey = nodeKey;
+          this.updateWordCountFor(latest.id, text);
           this.lastUpdatedAtById.set(latest.id, ts);
           return { action: "updated", utterance: { ...latest } };
         }
 
-        // Ignore stale truncated prefix re-emitted by virtualized DOM
-        if (prevLower.startsWith(nextLower) && latest.text.length - text.length > 4) {
+        // Ignore stale truncated prefix re-emitted by virtualized DOM (handles both Latin & CJK density!)
+        if (
+          prevNorm &&
+          nextNorm &&
+          prevNorm.startsWith(nextNorm) &&
+          (prevNorm.length - nextNorm.length > (hasCjk ? 1 : 4) ||
+            nextNorm.length < prevNorm.length * 0.85)
+        ) {
           return { action: "ignored", utterance: null };
         }
 
         // Incremental revision / tail-word correction ("ship Friday" -> "ship Monday")
-        const overlap = computeTextOverlap(latest.text, text);
-        if (overlap >= this.overlapThreshold) {
-          latest.text = text;
-          if (nodeKey) latest.nodeKey = nodeKey;
-          this.lastUpdatedAtById.set(latest.id, ts);
-          return { action: "updated", utterance: { ...latest } };
+        // Guard against destructive length collapse so short new turns never wipe long captions.
+        if (nextNorm.length >= prevNorm.length * 0.65) {
+          const overlap = computeTextOverlap(latest.text, text);
+          if (overlap >= this.overlapThreshold) {
+            latest.text = text;
+            if (nodeKey) latest.nodeKey = nodeKey;
+            this.updateWordCountFor(latest.id, text);
+            this.lastUpdatedAtById.set(latest.id, ts);
+            return { action: "updated", utterance: { ...latest } };
+          }
         }
       }
     }
@@ -247,6 +307,8 @@ export class CaptionMerger {
     };
     this.utterances.push(fresh);
     this.lastUpdatedAtById.set(fresh.id, ts);
+    this.updateWordCountFor(fresh.id, text);
+    this.recordParticipant(speaker);
     return { action: "appended", utterance: { ...fresh } };
   }
 
@@ -270,6 +332,8 @@ export class CaptionMerger {
     };
     this.utterances.push(item);
     this.lastUpdatedAtById.set(item.id, timestampMs);
+    this.updateWordCountFor(item.id, cleanText);
+    this.recordParticipant(cleanSpeaker);
     return { ...item };
   }
 

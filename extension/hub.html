@@ -28,9 +28,9 @@
     <!-- Left Vault Pane -->
     <aside class="hub-left">
       <div class="pane-head">
-        <div class="pane-head-row">
+        <div class="hub-left-actions">
           <button id="hub-btn-new" class="btn btn-primary btn-sm" type="button">+ Manual Note</button>
-          <button id="hub-btn-demo" class="btn btn-sm" type="button">Load Demo</button>
+          <button id="hub-btn-demo" class="btn btn-sm" type="button">Demo</button>
           <button id="hub-btn-import" class="btn btn-sm" type="button">Import</button>
           <input id="hub-file-import" type="file" accept=".srt,.vtt,.txt,.json" hidden>
         </div>
@@ -75,14 +75,14 @@
       <div class="sidebar-footer">
         <form id="hub-note-form" novalidate>
           <div class="note-form-row">
-            <input id="hub-note-speaker" class="input" style="width: 130px;" type="text" maxlength="60" placeholder="Speaker (e.g. You)">
+            <input id="hub-note-speaker" class="input" style="width: 142px; flex-shrink: 0;" type="text" maxlength="60" placeholder="Speaker (e.g. You)">
             <input id="hub-note-text" class="input" style="flex: 1;" type="text" required minlength="2" maxlength="1000" data-error="hub-note-error" placeholder="Jot a quick note, decision, or action item...">
-            <select id="hub-note-tag" class="select" style="width: 100px;" aria-label="Tag">
+            <select id="hub-note-tag" class="select" style="width: 112px; flex-shrink: 0;" aria-label="Note tag">
               <option value="none">Note</option>
-              <option value="highlight">⭐</option>
-              <option value="action">✅</option>
-              <option value="decision">📌</option>
-              <option value="question">❓</option>
+              <option value="highlight">⭐ Highlight</option>
+              <option value="action">✅ Action</option>
+              <option value="decision">📌 Decision</option>
+              <option value="question">❓ Question</option>
             </select>
             <button id="hub-note-submit" class="btn btn-primary" type="submit">Add Line</button>
           </div>
@@ -106,12 +106,15 @@
         </div>
 
         <div class="summary-controls">
-          <select id="sum-mode" class="select" style="flex: 1 1 150px;" aria-label="Summary engine">
+          <select id="sum-mode" class="select" aria-label="Summary engine">
             <option value="offline">Offline Instant (Zero API)</option>
             <option value="byok">BYOK AI (Direct)</option>
           </select>
-          <select id="sum-template" class="select" style="flex: 1 1 150px;" aria-label="Summary template"></select>
-          <button id="sum-generate" class="btn btn-primary" type="button">Generate Summary</button>
+          <select id="sum-template" class="select" aria-label="Summary template"></select>
+          <div class="summary-generate-row">
+            <button id="sum-generate" class="btn btn-primary" type="button">Generate Summary</button>
+            <button id="sum-cancel" class="btn" type="button" hidden>Stop</button>
+          </div>
         </div>
       </div>
 
@@ -123,23 +126,23 @@
   </div>
 
   <!-- Native Modal Dialog: Confirm Delete (No redundant role="dialog" / aria-modal) -->
-  <dialog id="dlg-delete">
+  <dialog id="dlg-delete" aria-labelledby="dlg-delete-title" closedby="any">
     <h2 id="dlg-delete-title">Delete this meeting locally?</h2>
     <p id="dlg-delete-body">All saved captions and summaries for this meeting will be permanently removed from your device.</p>
     <div class="dialog-actions">
-      <button id="dlg-delete-cancel" class="btn" type="button">Cancel</button>
+      <button id="dlg-delete-cancel" class="btn" type="button" autofocus>Cancel</button>
       <button id="dlg-delete-confirm" class="btn btn-danger" type="button">Delete Permanently</button>
     </div>
   </dialog>
 
   <!-- Native Modal Dialog: Optional BYOK AI Settings (No redundant role="dialog" / aria-modal) -->
-  <dialog id="dlg-byok">
+  <dialog id="dlg-byok" aria-labelledby="dlg-byok-title" closedby="closerequest">
     <h2 id="dlg-byok-title">Optional BYOK AI Settings</h2>
     <div id="dlg-byok-privacy" class="privacy-callout"></div>
     <form id="byok-form" novalidate>
       <div class="field">
         <label id="lbl-byok-provider" for="byok-provider">AI Provider</label>
-        <select id="byok-provider" class="select">
+        <select id="byok-provider" class="select" autofocus>
           <option value="openai">OpenAI / Compatible (DeepSeek, Groq, OpenRouter)</option>
           <option value="anthropic">Anthropic Claude</option>
           <option value="gemini">Google Gemini</option>
@@ -169,9 +172,14 @@
         </div>
       </div>
 
-      <div class="dialog-actions">
-        <button id="dlg-byok-cancel" class="btn" type="button">Cancel</button>
-        <button id="dlg-byok-save" class="btn btn-primary" type="submit">Save Settings</button>
+      <div id="byok-test-status" class="byok-test-status" role="status" aria-live="polite" hidden></div>
+
+      <div class="dialog-actions dialog-actions-split">
+        <button id="btn-byok-test" class="btn" type="button">Test Connection</button>
+        <div class="dialog-actions-right">
+          <button id="dlg-byok-cancel" class="btn" type="button">Cancel</button>
+          <button id="dlg-byok-save" class="btn btn-primary" type="submit">Save Settings</button>
+        </div>
       </div>
     </form>
   </dialog>

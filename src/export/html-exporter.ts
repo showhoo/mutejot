@@ -12,6 +12,7 @@ import { escapeHtml } from "../shared/dom-safe.js";
 import { getPlatformLabel, getTagIcon, getTagLabel } from "../shared/i18n.js";
 import {
   formatDuration,
+  formatIsoDate,
   formatRelativeTime,
   type MeetingRecord,
   type SummaryRecord,
@@ -26,6 +27,31 @@ export interface HtmlExportInput {
   lang?: UiLanguage;
 }
 
+function renderInlineSafeHtml(text: string): string {
+  const tokenRe = /(\*\*[^*]+\*\*|\*(?!\s)[^*]+(?<!\s)\*|`[^`]+`)/g;
+  let out = "";
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      out += escapeHtml(text.slice(lastIdx, match.index));
+    }
+    const tok = match[0];
+    if (tok.startsWith("**") && tok.endsWith("**")) {
+      out += `<strong>${escapeHtml(tok.slice(2, -2))}</strong>`;
+    } else if (tok.startsWith("*") && tok.endsWith("*")) {
+      out += `<em>${escapeHtml(tok.slice(1, -1))}</em>`;
+    } else if (tok.startsWith("`") && tok.endsWith("`")) {
+      out += `<code>${escapeHtml(tok.slice(1, -1))}</code>`;
+    }
+    lastIdx = match.index + tok.length;
+  }
+  if (lastIdx < text.length) {
+    out += escapeHtml(text.slice(lastIdx));
+  }
+  return out;
+}
+
 function renderSummaryLinesHtml(markdown: string): string {
   const lines = String(markdown || "").split(/\r?\n/);
   const parts: string[] = [];
@@ -38,17 +64,51 @@ function renderSummaryLinesHtml(markdown: string): string {
     }
   };
 
-  for (const raw of lines) {
-    const trimmed = raw.trim();
+  let i = 0;
+  while (i < lines.length) {
+    const trimmed = (lines[i] ?? "").trim();
     if (!trimmed) {
       closeList();
+      i++;
+      continue;
+    }
+    if (/^(?:-{3,}|\*{3,})$/.test(trimmed)) {
+      closeList();
+      parts.push("<hr>");
+      i++;
       continue;
     }
     const hMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
     if (hMatch) {
       closeList();
       const lvl = Math.min(4, hMatch[1]!.length + 1);
-      parts.push(`<h${lvl}>${escapeHtml(hMatch[2]!)}</h${lvl}>`);
+      parts.push(`<h${lvl}>${renderInlineSafeHtml(hMatch[2]!)}</h${lvl}>`);
+      i++;
+      continue;
+    }
+    // Render Markdown table cleanly
+    if (
+      trimmed.startsWith("|") &&
+      i + 1 < lines.length &&
+      /^\|[\s:|-]+\|?$/.test((lines[i + 1] ?? "").trim())
+    ) {
+      closeList();
+      const headerCells = trimmed
+        .split("|")
+        .map((c) => c.trim())
+        .filter((c, idx, arr) => !(idx === 0 && !c) && !(idx === arr.length - 1 && !c));
+      parts.push("<table><thead><tr>" + headerCells.map((h) => `<th>${escapeHtml(h)}</th>`).join("") + "</tr></thead><tbody>");
+      i += 2;
+      while (i < lines.length && (lines[i] ?? "").trim().startsWith("|")) {
+        const rowCells = (lines[i] ?? "")
+          .trim()
+          .split("|")
+          .map((c) => c.trim())
+          .filter((c, idx, arr) => !(idx === 0 && !c) && !(idx === arr.length - 1 && !c));
+        parts.push("<tr>" + rowCells.map((rc) => `<td>${renderInlineSafeHtml(rc)}</td>`).join("") + "</tr>");
+        i++;
+      }
+      parts.push("</tbody></table>");
       continue;
     }
     if (/^[-*]\s+/.test(trimmed)) {
@@ -56,17 +116,23 @@ function renderSummaryLinesHtml(markdown: string): string {
         parts.push("<ul>");
         inList = true;
       }
-      const itemText = trimmed.replace(/^[-*]\s+/, "");
-      parts.push(`<li>${escapeHtml(itemText)}</li>`);
+      const itemText = trimmed
+        .replace(/^[-*]\s+\[\s\]\s+/, "☐ ")
+        .replace(/^[-*]\s+\[[xX]\]\s+/, "☑ ")
+        .replace(/^[-*]\s+/, "");
+      parts.push(`<li>${renderInlineSafeHtml(itemText)}</li>`);
+      i++;
       continue;
     }
-    if (trimmed.startsWith("|")) {
+    if (trimmed.startsWith(">")) {
       closeList();
-      parts.push(`<p class="tbl-line">${escapeHtml(trimmed)}</p>`);
+      parts.push(`<blockquote>${renderInlineSafeHtml(trimmed.replace(/^>\s*/, ""))}</blockquote>`);
+      i++;
       continue;
     }
     closeList();
-    parts.push(`<p>${escapeHtml(trimmed)}</p>`);
+    parts.push(`<p>${renderInlineSafeHtml(trimmed)}</p>`);
+    i++;
   }
   closeList();
   return parts.join("\n");
@@ -77,11 +143,16 @@ export function exportInteractiveHtml(input: HtmlExportInput): string {
   const lang: UiLanguage = input.lang ?? meeting.language;
   const isZh = lang === "zh-CN";
   const analysis = analyzeMeetingOffline(utterances);
-  const dateLabel = new Date(meeting.startedAt).toISOString().slice(0, 10);
+  const dateLabel = formatIsoDate(meeting.startedAt);
   const maxRelSec = utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
   const durationLabel = formatDuration(meeting.startedAt, meeting.endedAt, maxRelSec);
   const platformLabel = getPlatformLabel(meeting.platform, lang);
-  const speakers = Array.from(new Set(utterances.map((u) => u.speaker)));
+  const speakerMap = new Map<string, string>();
+  for (const u of utterances) {
+    const key = u.speaker.toLowerCase();
+    if (!speakerMap.has(key)) speakerMap.set(key, u.speaker);
+  }
+  const speakers = Array.from(speakerMap.values());
 
   const speakerOptionsHtml = speakers
     .map((s) => `<option value="${escapeHtml(s.toLowerCase())}">${escapeHtml(s)}</option>`)
@@ -156,8 +227,13 @@ export function exportInteractiveHtml(input: HtmlExportInput): string {
     "  if (themeBtn) themeBtn.addEventListener('click', function(){",
     "    var root = document.documentElement;",
     "    var cur = root.getAttribute('data-theme');",
+    "    if (!cur) {",
+    "      cur = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';",
+    "    }",
     "    var next = cur === 'dark' ? 'light' : 'dark';",
     "    root.setAttribute('data-theme', next);",
+    "    var meta = document.querySelector('meta[name=\"color-scheme\"]');",
+    "    if (meta) meta.setAttribute('content', next);",
     "  });",
     "  if (printBtn) printBtn.addEventListener('click', function(){ window.print(); });",
     "  window.addEventListener('beforeprint', function(){",
@@ -225,12 +301,20 @@ export function exportInteractiveHtml(input: HtmlExportInput): string {
     .tag-action { background: rgba(16,185,129,0.16); border-color: #10b981; }
     .tag-decision { background: rgba(14,165,233,0.16); border-color: #0ea5e9; }
     .tag-question { background: rgba(139,92,246,0.16); border-color: #8b5cf6; }
+    .summary-body blockquote { margin: 0 0 10px; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--soft); border-radius: 0 6px 6px 0; font-size: 13px; }
+    .summary-body code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: var(--soft); padding: 1px 5px; border-radius: 4px; }
+    .summary-body hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
     footer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 24px; }
     @media print {
       @page { size: A4; margin: 16mm; }
+      :root, :root[data-theme="dark"], :root[data-theme="light"] {
+        color-scheme: light;
+        --bg: #ffffff; --surface: #ffffff; --text: #0f172a; --muted: #475569;
+        --border: #cbd5e1; --accent: #0f766e; --soft: #f1f5f9;
+      }
       body { background: #fff; color: #0f172a; }
       .header-actions, .toolbar { display: none !important; }
-      .panel { border-color: #cbd5e1; box-shadow: none; }
+      .panel { background: #fff; border-color: #cbd5e1; box-shadow: none; }
     }
   </style>
 </head>

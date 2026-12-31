@@ -15,6 +15,7 @@ import { getPlatformLabel, getTemplateLabel } from "../shared/i18n.js";
 import { extractOriginPattern } from "../shared/platform.js";
 import {
   formatDuration,
+  formatIsoDate,
   formatRelativeTime,
   type ByokSettings,
   type MeetingRecord,
@@ -34,13 +35,18 @@ const DECISION_PATTERNS = [
 
 const ACTION_PATTERNS = [
   /\b(?:i will|i'll|we will|we'll|will send|will prepare|will update|will share|will finish|will follow up|will review|will schedule|will draft|action item|todo|to-do|follow up|follow-up|can you|please send|please update|assigned to|owner)\b/i,
-  /(?:我负责|我来|我会|负责|跟进|发给|安排|提交|更新|整理|推进|完成|确认一下|同步到|明天前|本周|下周|月底前|今天下班前)/,
+  /(?:我负责|我来|我会|由[\u4E00-\u9FFF A-Za-z]{1,12}?(?:来|去)?(?:负责|牵头|跟进|完成|处理|整理|对接|确认|发送)|负责|跟进|发给|发送|确认并发送|安排|提交|更新|整理|推进|完成|排查|修复|部署上线|汇总|核对|确认一下|同步到|同步给|明天前|今天下班前|月底前|周[一二三四五六日天]前(?:完成|提交|发出|确认|给到|同步))/,
 ];
 
 const DEADLINE_PATTERNS = [
-  /\b(?:by\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|today|eod|end of day|end of week|next week|this week|\d{1,2}\/\d{1,2}|[a-z]{3,9}\s+\d{1,2})|tomorrow(?:\s+\d{1,2}\s*(?:am|pm))?|next week|this friday|eod|asap)\b/i,
-  /(?:明天(?:上午|下午|晚上)?(?:\d{1,2}点)?前?|今天(?:下班)?前|本周[一二三四五六日天]前?|下周[一二三四五六日天]前?|周[一二三四五六日天]前|\d{1,2}月\d{1,2}[日号]前?)/,
+  /\b(?:by\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|today|eod|eow|cob|end of day|end of week|next week|this week|\d{1,2}\/\d{1,2}|[a-z]{3,9}\s+\d{1,2})(?:\s+(?:morning|afternoon|evening|\d{1,2}\s*(?:am|pm)))?|tomorrow(?:\s+\d{1,2}\s*(?:am|pm))?|next week|this friday|eod|eow|cob|asap)\b/i,
+  /(?:明天(?:上午|下午|晚上)?(?:\s*\d{1,2}\s*[点时])?\s*前?|今天(?:下班|晚上)?\s*前|本月底前|月底前|本周[一二三四五六日天](?:上午|下午|晚上)?前?|下周[一二三四五六日天](?:上午|下午|晚上)?前?|周[一二三四五六日天](?:上午|下午|晚上)?前|\d{1,2}\s*月\s*\d{1,2}\s*[日号]前?)/,
 ];
+
+const ZH_OWNER_ASSIGN_RE =
+  /由([\u4E00-\u9FFFA-Za-z][\u4E00-\u9FFFA-Za-z0-9]{0,11})(?:来|去)?(?:负责|牵头|跟进|完成|处理|整理|对接|确认|发送|输出)/;
+const EN_OWNER_ASSIGN_RE =
+  /\b(?:assigned to|owner[:\s]+)\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)|@([A-Za-z][A-Za-z0-9._-]{1,24})\b/;
 
 const QUESTION_START_RE =
   /^(?:how|what|when|where|why|who|should we|could we|can we|do we|is there|are we|would it)\b/i;
@@ -50,16 +56,27 @@ const EN_STOPWORDS = new Set([
   "the", "and", "for", "that", "this", "with", "from", "have", "will", "would", "could", "should",
   "about", "there", "their", "they", "them", "been", "were", "what", "when", "where", "which",
   "while", "into", "just", "also", "more", "some", "than", "then", "very", "your", "ours", "ourselves",
-  "everyone", "today", "morning", "hello", "thanks", "thank", "please", "yeah", "okay", "right",
-  "like", "think", "going", "need", "make", "sure", "good", "great", "quick", "can", "are", "not",
-  "but", "all", "our", "you", "let", "its", "has", "had", "was", "one", "two", "out", "get", "see",
+  "everyone", "today", "morning", "afternoon", "evening", "tomorrow", "yesterday", "hello", "thanks",
+  "thank", "please", "yeah", "okay", "right", "like", "think", "going", "need", "make", "sure",
+  "good", "great", "quick", "can", "are", "not", "but", "all", "our", "you", "let", "its", "has",
+  "had", "was", "one", "two", "three", "out", "get", "see", "monday", "tuesday", "wednesday",
+  "thursday", "friday", "saturday", "sunday", "week", "month", "year", "next", "last", "include",
+  "finish", "update", "share", "send", "collect", "draft", "agreed", "decided", "ship", "check",
+  "verify", "final", "short", "ready", "follow-up", "followup", "really", "actually", "still",
+  "first", "after", "before", "every", "other", "those", "these", "love", "want", "using", "zero",
 ]);
 
 const ZH_STOPWORDS = new Set([
-  "我们", "大家", "今天", "这个", "那个", "一个", "可以", "已经", "主要", "以及", "非常", "需要",
-  "一下", "没有", "还是", "就是", "进行", "通过", "完全", "特别", "然后", "因为", "所以", "如果",
-  "但是", "关于", "目前", "这里", "那里", "他们", "你们", "自己", "好的", "太好", "谢谢", "早上",
+  "我们", "大家", "今天", "明天", "昨天", "这个", "那个", "一个", "两个", "两位", "可以", "已经",
+  "主要", "以及", "非常", "需要", "一下", "一些", "没有", "还是", "就是", "进行", "通过", "完全",
+  "特别", "然后", "因为", "所以", "如果", "但是", "关于", "目前", "现在", "这里", "那里", "他们",
+  "你们", "自己", "好的", "太好", "谢谢", "早上", "上午", "下午", "晚上", "直接", "完成", "负责",
+  "确认", "发送", "安排", "整理", "同步", "跟进", "继续", "开始", "决定", "同意", "拍板", "不再",
+  "额外", "最终", "最后", "正常", "均可", "本周", "下周", "周一", "周二", "周三", "周四", "周五",
+  "周六", "周日", "是否", "怎么", "什么", "有没有", "能不能", "会不会", "问题", "事情", "工作",
 ]);
+
+const ZH_SPLIT_FUNC_RE = /[的了在是和与把被将向对给从到为以及或并且也都就还再才先后来去要会能可不没很最更太这那个位条张份次些所有无]+/;
 
 export interface ExtractedActionItem {
   speaker: string;
@@ -81,9 +98,25 @@ export interface OfflineAnalysis {
 export function detectDeadline(text: string): string | null {
   for (const re of DEADLINE_PATTERNS) {
     const m = re.exec(text);
-    if (m && m[0]) return m[0].trim();
+    if (m && m[0]) return m[0].replace(/\s+/g, " ").trim();
   }
   return null;
+}
+
+export function detectActionOwner(u: UtteranceRecord): string {
+  const zh = ZH_OWNER_ASSIGN_RE.exec(u.text);
+  if (zh && zh[1]) {
+    const candidate = zh[1].trim();
+    if (candidate && !/^(?:我|我们|大家|团队|各位)$/.test(candidate)) {
+      return candidate;
+    }
+  }
+  const en = EN_OWNER_ASSIGN_RE.exec(u.text);
+  const enCandidate = (en?.[1] || en?.[2] || "").trim();
+  if (enCandidate && !/^(?:me|us|everyone|team)$/i.test(enCandidate)) {
+    return enCandidate;
+  }
+  return u.speaker;
 }
 
 export function isDecisionUtterance(u: UtteranceRecord): boolean {
@@ -105,40 +138,76 @@ export function isQuestionUtterance(u: UtteranceRecord): boolean {
 
 export function extractKeyTopics(utterances: readonly UtteranceRecord[], maxTopics = 6): string[] {
   const counts = new Map<string, number>();
+  const displayCase = new Map<string, string>();
+
+  const bump = (term: string, weight: number, preferredDisplay?: string) => {
+    const key = term.toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + weight);
+    if (!displayCase.has(key) || (preferredDisplay && preferredDisplay !== key)) {
+      displayCase.set(key, preferredDisplay || term);
+    }
+  };
 
   for (const u of utterances) {
     const weight = u.tag !== "none" || u.pinned ? 2 : 1;
 
-    // English words (>= 4 chars)
-    const enWords = u.text.match(/[A-Za-z][A-Za-z0-9.+-]{2,}/g) ?? [];
+    // English words / acronyms (>= 2 chars for uppercase acronyms like Q3/AI/CC, >= 3 chars otherwise)
+    const enWords = u.text.match(/[A-Za-z][A-Za-z0-9.+-]{1,}/g) ?? [];
     for (const raw of enWords) {
       const low = raw.toLowerCase();
-      if (low.length < 3 || EN_STOPWORDS.has(low)) continue;
-      counts.set(raw.length <= 5 && raw === raw.toUpperCase() ? raw : low, (counts.get(low) ?? 0) + weight);
+      const isAcronym = raw.length >= 2 && raw.length <= 6 && /^[A-Z0-9]+$/.test(raw);
+      if (!isAcronym && low.length < 3) continue;
+      if (EN_STOPWORDS.has(low)) continue;
+      const pretty =
+        isAcronym || /^[A-Z][a-z]+/.test(raw) && raw.length >= 4
+          ? raw
+          : low;
+      bump(low, weight, isAcronym ? raw : pretty);
     }
 
-    // Chinese 2-to-4 char contiguous runs (extracted via sliding bigrams/trigrams on CJK segments)
+    // Chinese meaningful phrases: split on function words first so bigrams never straddle particles
     const cjkSegments = u.text.match(/[\u4E00-\u9FFF]{2,}/g) ?? [];
     for (const seg of cjkSegments) {
-      if (seg.length <= 4) {
-        if (!ZH_STOPWORDS.has(seg)) {
-          counts.set(seg, (counts.get(seg) ?? 0) + weight);
-        }
-      } else {
-        for (let i = 0; i <= seg.length - 2; i += 2) {
-          const gram = seg.slice(i, i + 2);
-          if (!ZH_STOPWORDS.has(gram)) {
-            counts.set(gram, (counts.get(gram) ?? 0) + weight);
+      const chunks = seg.split(ZH_SPLIT_FUNC_RE).filter((c) => c.length >= 2);
+      for (const chunk of chunks) {
+        if (chunk.length <= 4) {
+          if (!ZH_STOPWORDS.has(chunk)) {
+            bump(chunk, weight + (chunk.length >= 3 ? 0.4 : 0), chunk);
+          }
+        } else {
+          // Extract sliding 2-char and 3-char candidate terms inside long noun compounds
+          for (let i = 0; i <= chunk.length - 2; i++) {
+            const bi = chunk.slice(i, i + 2);
+            if (!ZH_STOPWORDS.has(bi)) {
+              bump(bi, weight * 0.8, bi);
+            }
+            if (i <= chunk.length - 3) {
+              const tri = chunk.slice(i, i + 3);
+              if (!ZH_STOPWORDS.has(tri)) {
+                bump(tri, weight * 0.9, tri);
+              }
+            }
           }
         }
       }
     }
   }
 
-  return Array.from(counts.entries())
-    .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
-    .slice(0, maxTopics)
-    .map(([term]) => term);
+  const ranked = Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length);
+
+  // Deduplicate overlapping CJK substrings (e.g. keep "私有化部署" over "私有")
+  const selected: string[] = [];
+  for (const [key] of ranked) {
+    const label = displayCase.get(key) ?? key;
+    if (selected.some((existing) => existing.includes(label) || label.includes(existing))) {
+      continue;
+    }
+    selected.push(label);
+    if (selected.length >= maxTopics) break;
+  }
+
+  return selected;
 }
 
 export function analyzeMeetingOffline(utterances: readonly UtteranceRecord[]): OfflineAnalysis {
@@ -156,7 +225,7 @@ export function analyzeMeetingOffline(utterances: readonly UtteranceRecord[]): O
     }
     if (isActionUtterance(u)) {
       actions.push({
-        speaker: u.speaker,
+        speaker: detectActionOwner(u),
         text: u.text,
         deadline: detectDeadline(u.text),
         relativeSec: u.relativeSec,
@@ -218,7 +287,7 @@ export function generateOfflineSummary(
 ): string {
   const isZh = lang === "zh-CN";
   const analysis = analyzeMeetingOffline(utterances);
-  const dateStr = new Date(meeting.startedAt).toISOString().slice(0, 10);
+  const dateStr = formatIsoDate(meeting.startedAt);
   const maxRelSec = utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
   const durationLabel = formatDuration(meeting.startedAt, meeting.endedAt, maxRelSec);
   const platformLabel = getPlatformLabel(meeting.platform, lang);
@@ -481,7 +550,7 @@ export function buildByokPrompt(
   const user = [
     `Meeting Title: ${meeting.title}`,
     `Platform: ${meeting.platform}`,
-    `Date: ${new Date(meeting.startedAt).toISOString().slice(0, 10)}`,
+    `Date: ${formatIsoDate(meeting.startedAt)}`,
     `Participants: ${meeting.participants.join(", ") || "Unknown"}`,
     "",
     "Transcript:",
@@ -493,17 +562,67 @@ export function buildByokPrompt(
 
 export type FetchLike = typeof fetch;
 
+export interface ByokRequestOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
 /**
- * Invokes the user-configured BYOK AI endpoint directly from the browser extension.
- * Never logs or leaks API keys. Requires caller to have checked/requested origin permission.
+ * Redacts the configured API key (full key, URL-encoded key, prefix/suffix fragments)
+ * as well as common API credential formats from any error message before surfacing to UI.
  */
-export async function generateByokSummary(
-  meeting: MeetingRecord,
-  utterances: readonly UtteranceRecord[],
+export function redactSecrets(rawMessage: string, apiKey = ""): string {
+  let msg = String(rawMessage || "");
+  const trimmed = apiKey.trim();
+  if (trimmed) {
+    msg = msg.replaceAll(trimmed, "[REDACTED]");
+    try {
+      const encoded = encodeURIComponent(trimmed);
+      if (encoded && encoded !== trimmed) {
+        msg = msg.replaceAll(encoded, "[REDACTED]");
+      }
+    } catch {
+      // ignore
+    }
+    // Redact leaked prefix/suffix fragments (e.g. "sk-proj-1234...5678")
+    if (trimmed.length >= 10) {
+      const prefix = trimmed.slice(0, Math.min(8, Math.floor(trimmed.length / 2)));
+      const suffix = trimmed.slice(-Math.min(6, Math.floor(trimmed.length / 2)));
+      if (prefix.length >= 6) msg = msg.replaceAll(prefix, "[REDACTED]");
+      if (suffix.length >= 5) msg = msg.replaceAll(suffix, "[REDACTED]");
+    }
+  }
+  msg = msg
+    .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9._-]{6,}\b/g, "[REDACTED]")
+    .replace(/\bAIza[A-Za-z0-9_-]{10,}\b/g, "[REDACTED]")
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]{6,}=*/gi, "$1[REDACTED]")
+    .replace(/((?:x-api-key|x-goog-api-key|api[_-]?key)\s*[:=]\s*)\S+/gi, "$1[REDACTED]");
+  return msg;
+}
+
+function buildCombinedAbortSignal(timeoutMs: number, userSignal?: AbortSignal): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!userSignal) return timeoutSignal;
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any([timeoutSignal, userSignal]);
+  }
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(userSignal.reason ?? timeoutSignal.reason);
+  if (userSignal.aborted || timeoutSignal.aborted) {
+    onAbort();
+  } else {
+    userSignal.addEventListener("abort", onAbort, { once: true });
+    timeoutSignal.addEventListener("abort", onAbort, { once: true });
+  }
+  return controller.signal;
+}
+
+function buildProviderRequest(
   settings: ByokSettings,
-  lang: UiLanguage,
-  fetchImpl: FetchLike = fetch,
-): Promise<string> {
+  system: string,
+  user: string,
+  maxTokens = 2048,
+): { endpoint: string; headers: Record<string, string>; body: Record<string, unknown>; apiKey: string } {
   const originPattern = extractOriginPattern(settings.baseUrl);
   if (!originPattern) {
     throw new Error(
@@ -522,16 +641,8 @@ export async function generateByokSummary(
     throw new Error("API key is required for the selected cloud AI provider.");
   }
 
-  const { system, user } = buildByokPrompt(
-    meeting,
-    utterances,
-    settings.templateId,
-    lang,
-    settings.customPrompt,
-  );
-
   let endpoint = "";
-  let headers: Record<string, string> = { "Content-Type": "application/json" };
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
   let body: Record<string, unknown> = {};
 
   if (settings.provider === "openai") {
@@ -540,6 +651,7 @@ export async function generateByokSummary(
     body = {
       model,
       temperature: 0.2,
+      max_tokens: maxTokens,
       messages: [
         { role: "system", content: system },
         { role: "user", content: user },
@@ -552,7 +664,7 @@ export async function generateByokSummary(
     headers["anthropic-dangerous-direct-browser-access"] = "true";
     body = {
       model,
-      max_tokens: 2048,
+      max_tokens: maxTokens,
       temperature: 0.2,
       system,
       messages: [{ role: "user", content: user }],
@@ -566,7 +678,7 @@ export async function generateByokSummary(
     body = {
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: "user", parts: [{ text: user }] }],
-      generationConfig: { temperature: 0.2 },
+      generationConfig: { temperature: 0.2, maxOutputTokens: maxTokens },
     };
   } else {
     // Local Ollama (`http://127.0.0.1:11434/api/chat`)
@@ -581,61 +693,160 @@ export async function generateByokSummary(
     };
   }
 
+  return { endpoint, headers, body, apiKey };
+}
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+function extractTextFromProviderJson(provider: ByokSettings["provider"], data: any): string {
+  if (!data || typeof data !== "object") return "";
+  if (provider === "openai") {
+    const content = data?.choices?.[0]?.message?.content;
+    if (typeof content === "string") return content;
+    if (Array.isArray(content)) {
+      return content
+        .map((part: any) => (typeof part?.text === "string" ? part.text : ""))
+        .join("\n");
+    }
+    return "";
+  }
+  if (provider === "anthropic") {
+    const blocks = Array.isArray(data?.content) ? data.content : [];
+    return blocks
+      .filter((b: any) => b?.type === "text" && typeof b?.text === "string")
+      .map((b: any) => b.text)
+      .join("\n");
+  }
+  if (provider === "gemini") {
+    const parts = data?.candidates?.[0]?.content?.parts;
+    if (Array.isArray(parts)) {
+      return parts.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("\n");
+    }
+    return "";
+  }
+  return typeof data?.message?.content === "string" ? data.message.content : "";
+}
+
+async function invokeProviderRequest(
+  settings: ByokSettings,
+  system: string,
+  user: string,
+  fetchImpl: FetchLike,
+  options: ByokRequestOptions & { maxTokens?: number } = {},
+): Promise<string> {
+  const { endpoint, headers, body, apiKey } = buildProviderRequest(
+    settings,
+    system,
+    user,
+    options.maxTokens ?? 2048,
+  );
+  const timeoutMs = options.timeoutMs ?? 90_000;
+  const signal = buildCombinedAbortSignal(timeoutMs, options.signal);
+
   let res: Response;
   try {
     res = await fetchImpl(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(90_000),
+      signal,
     });
   } catch (err) {
+    if (options.signal?.aborted) {
+      const abortErr = new Error("Request cancelled by user");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
     const hint =
       settings.provider === "ollama"
         ? " (Make sure Ollama is running locally and OLLAMA_ORIGINS allows browser extensions.)"
         : "";
-    throw new Error(
-      `Network request to ${new URL(endpoint).origin} failed: ${err instanceof Error ? err.message : String(err)}${hint}`,
-    );
+    const safeErr = redactSecrets(err instanceof Error ? err.message : String(err), apiKey);
+    throw new Error(`Network request to ${new URL(endpoint).origin} failed: ${safeErr}${hint}`);
+  }
+
+  let rawText = "";
+  try {
+    rawText = await res.text();
+  } catch {
+    rawText = "";
   }
 
   if (!res.ok) {
-    let errText = "";
-    try {
-      errText = (await res.text()).slice(0, 240);
-    } catch {
-      // ignore
-    }
-    // Scrub any accidental echo of API key
-    if (apiKey && errText.includes(apiKey)) {
-      errText = errText.replaceAll(apiKey, "[REDACTED]");
-    }
-    throw new Error(`Provider returned HTTP ${res.status}${errText ? `: ${errText}` : ""}`);
+    const safeSnippet = redactSecrets(rawText.slice(0, 240), apiKey);
+    throw new Error(`Provider returned HTTP ${res.status}${safeSnippet ? `: ${safeSnippet}` : ""}`);
   }
 
-  /* eslint-disable @typescript-eslint/no-explicit-any */
-  const data: any = await res.json();
-  let text = "";
-  if (settings.provider === "openai") {
-    text = data?.choices?.[0]?.message?.content ?? "";
-  } else if (settings.provider === "anthropic") {
-    const blocks = Array.isArray(data?.content) ? data.content : [];
-    text = blocks
-      .filter((b: any) => b?.type === "text" && typeof b?.text === "string")
-      .map((b: any) => b.text)
-      .join("\n");
-  } else if (settings.provider === "gemini") {
-    const parts = data?.candidates?.[0]?.content?.parts;
-    if (Array.isArray(parts)) {
-      text = parts.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("\n");
-    }
-  } else {
-    text = data?.message?.content ?? "";
+  let data: any;
+  try {
+    data = rawText.trim() ? JSON.parse(rawText) : null;
+  } catch {
+    const safePreview = redactSecrets(rawText.slice(0, 120), apiKey);
+    throw new Error(
+      `AI provider returned invalid JSON response${safePreview ? `: ${safePreview}` : ""}`,
+    );
   }
 
-  const trimmed = String(text || "").trim();
+  if (data && typeof data === "object" && data.error) {
+    const errMsg =
+      typeof data.error === "string"
+        ? data.error
+        : typeof data.error?.message === "string"
+          ? data.error.message
+          : JSON.stringify(data.error);
+    throw new Error(`Provider error: ${redactSecrets(errMsg.slice(0, 240), apiKey)}`);
+  }
+
+  const trimmed = extractTextFromProviderJson(settings.provider, data).trim();
   if (!trimmed) {
     throw new Error("AI provider returned an empty summary response.");
   }
   return trimmed;
+}
+
+/**
+ * Invokes the user-configured BYOK AI endpoint directly from the browser extension.
+ * Never logs or leaks API keys. Requires caller to have checked/requested origin permission.
+ */
+export async function generateByokSummary(
+  meeting: MeetingRecord,
+  utterances: readonly UtteranceRecord[],
+  settings: ByokSettings,
+  lang: UiLanguage,
+  fetchImpl: FetchLike = fetch,
+  options: ByokRequestOptions = {},
+): Promise<string> {
+  const { system, user } = buildByokPrompt(
+    meeting,
+    utterances,
+    settings.templateId,
+    lang,
+    settings.customPrompt,
+  );
+  return invokeProviderRequest(settings, system, user, fetchImpl, {
+    timeoutMs: options.timeoutMs ?? 90_000,
+    signal: options.signal,
+    maxTokens: 2048,
+  });
+}
+
+/**
+ * Verifies a BYOK endpoint + credentials using a minimal 1-line handshake request.
+ * Caller MUST request origin permission synchronously inside the click gesture before awaiting.
+ */
+export async function testByokConnection(
+  settings: ByokSettings,
+  fetchImpl: FetchLike = fetch,
+  options: ByokRequestOptions = {},
+): Promise<string> {
+  return invokeProviderRequest(
+    settings,
+    "Reply with OK only.",
+    "Connectivity check. Reply with OK.",
+    fetchImpl,
+    {
+      timeoutMs: options.timeoutMs ?? 20_000,
+      signal: options.signal,
+      maxTokens: 16,
+    },
+  );
 }

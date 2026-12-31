@@ -8,6 +8,7 @@
 import { clearChildren, el } from "../shared/dom-safe.js";
 import { detectDefaultLanguage, getPlatformLabel, t } from "../shared/i18n.js";
 import {
+  applyDocumentLanguage,
   applyThemeToDocument,
   cycleThemePreference,
   ext,
@@ -19,11 +20,13 @@ import {
   saveLanguagePreference,
   saveThemePreference,
   sendRuntimeMessage,
+  subscribeLanguagePreference,
   subscribeThemePreference,
   supportsSidebarApi,
 } from "../shared/platform.js";
 import {
   formatDuration,
+  formatIsoDate,
   type ActiveSessionState,
   type MeetingRecord,
   type RuntimeMessage,
@@ -79,6 +82,7 @@ function showToast(message: string): void {
 }
 
 function render(): void {
+  applyDocumentLanguage(currentLang, t(currentLang, "pageTitlePopup"));
   brandTitle.textContent = t(currentLang, "brandName");
   brandSub.textContent = t(currentLang, "brandSub");
   btnLang.textContent = t(currentLang, "langToggle");
@@ -107,9 +111,7 @@ function render(): void {
         : t(currentLang, "statusIdle");
 
   platformPill.textContent = getPlatformLabel(activeState.platform, currentLang);
-  activeTitleEl.textContent =
-    activeState.title ||
-    (currentLang === "zh-CN" ? "等待 Google Meet / Teams / Zoom 字幕..." : "Waiting for Meet / Teams / Zoom captions...");
+  activeTitleEl.textContent = activeState.title || t(currentLang, "waitingCaptionsPopup");
 
   clearChildren(activeStatsEl);
   activeStatsEl.appendChild(
@@ -145,7 +147,7 @@ function render(): void {
   }
 
   for (const m of recentMeetings.slice(0, 5)) {
-    const dateStr = new Date(m.startedAt).toISOString().slice(0, 10);
+    const dateStr = formatIsoDate(m.startedAt);
     const dur = formatDuration(m.startedAt, m.endedAt);
     const itemBtn = el(
       "button",
@@ -216,7 +218,17 @@ btnSidebar.addEventListener("click", () => {
   if (supportsSidebarApi()) {
     const result = openSidebarSync(cachedWindowId);
     if (result.invoked) {
-      window.close();
+      if (result.promise) {
+        result.promise.then(
+          () => window.close(),
+          () => {
+            showToast(t(currentLang, "sidebarUnavailable"));
+            void openHubTab(activeState.meetingId);
+          },
+        );
+      } else {
+        window.close();
+      }
       return;
     }
   }
@@ -241,6 +253,20 @@ subscribeThemePreference((theme) => {
   render();
 });
 
+subscribeLanguagePreference((lang) => {
+  currentLang = lang;
+  render();
+});
+
+// Pre-cache current windowId immediately (before awaiting storage) for Chromium synchronous sidePanel.open
+try {
+  void Promise.resolve(ext?.windows?.getCurrent?.()).then((win: { id?: number } | undefined) => {
+    if (typeof win?.id === "number") cachedWindowId = win.id;
+  });
+} catch {
+  // ignore
+}
+
 // Initialize
 void (async () => {
   const [theme, lang] = await Promise.all([
@@ -250,14 +276,5 @@ void (async () => {
   currentTheme = theme;
   currentLang = lang;
   applyThemeToDocument(theme);
-
-  // Pre-cache current windowId for Chromium sidePanel.open({ windowId }) synchronous click gesture
-  try {
-    const win = await ext?.windows?.getCurrent?.();
-    if (typeof win?.id === "number") cachedWindowId = win.id;
-  } catch {
-    // ignore
-  }
-
   await refreshData();
 })();

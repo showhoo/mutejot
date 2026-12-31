@@ -41,7 +41,7 @@
       <strong id="sb-summary-heading">Offline Summary</strong>
       <div class="topbar-controls">
         <button id="sb-btn-copy-md" class="btn btn-sm" type="button">Copy MD</button>
-        <button id="sb-btn-close-summary" class="btn btn-ghost btn-sm" type="button">×</button>
+        <button id="sb-btn-close-summary" class="btn btn-ghost btn-sm" type="button" aria-label="Close summary">×</button>
       </div>
     </div>
     <div id="sb-summary-body"></div>
@@ -53,12 +53,12 @@
     <form id="sb-note-form" novalidate>
       <div class="note-form-row">
         <input id="sb-note-text" class="input" type="text" required minlength="2" maxlength="1000" data-error="sb-note-error" placeholder="Jot a quick note, decision, or action item...">
-        <select id="sb-note-tag" class="select" style="width: 96px;" aria-label="Note tag">
+        <select id="sb-note-tag" class="select" style="width: 102px; flex-shrink: 0;" aria-label="Note tag">
           <option value="none">Note</option>
-          <option value="highlight">⭐</option>
-          <option value="action">✅</option>
-          <option value="decision">📌</option>
-          <option value="question">❓</option>
+          <option value="highlight">⭐ Highlight</option>
+          <option value="action">✅ Action</option>
+          <option value="decision">📌 Decision</option>
+          <option value="question">❓ Question</option>
         </select>
         <button id="sb-note-submit" class="btn btn-primary" type="submit">Add</button>
       </div>

@@ -8,7 +8,11 @@
  *   Speaker Share bars, 100% Offline Instant Summary (default), and optional BYOK AI direct client
  *   with synchronous `permissions.request` for the configured endpoint origin only.
  */
-import { generateByokSummary, generateOfflineSummary } from "../ai/summarizer.js";
+import {
+  generateByokSummary,
+  generateOfflineSummary,
+  testByokConnection,
+} from "../ai/summarizer.js";
 import { computeSpeakerStats, countWords } from "../core/caption-merger.js";
 import { createSampleMeetingBundle, parseTranscriptText } from "../core/transcript-parser.js";
 import { buildMeetingDocx } from "../export/docx-exporter.js";
@@ -31,7 +35,9 @@ import {
   t,
 } from "../shared/i18n.js";
 import {
+  applyDocumentLanguage,
   applyThemeToDocument,
+  attachDialogBehavior,
   bindAccessibleValidation,
   copyTextToClipboard,
   createDefaultByokSettings,
@@ -40,20 +46,24 @@ import {
   downloadBlobViaAnchor,
   ext,
   extractOriginPattern,
+  focusFirstInvalidField,
   formatThemeButtonLabel,
   loadByokSettings,
   loadLanguagePreference,
   loadThemePreference,
   requestOriginPermissionSync,
+  resetFormValidationState,
   saveByokSettings,
   saveLanguagePreference,
   saveThemePreference,
   sendRuntimeMessage,
+  subscribeLanguagePreference,
   subscribeThemePreference,
 } from "../shared/platform.js";
 import {
   createId,
   formatDuration,
+  formatIsoDate,
   formatRelativeTime,
   type ActiveSessionState,
   type ByokProvider,
@@ -74,6 +84,7 @@ import {
   filterMeetings,
   filterUtterances,
   getMeetingBundle,
+  isQuotaExceededError,
   listMeetings,
   parseMeetingBackupJson,
   putMeeting,
@@ -100,6 +111,9 @@ let tagFilter: UtteranceTag | "all" = "all";
 let summaryMode: "offline" | "byok" = "offline";
 let summaryTemplateId: SummaryTemplateId = "executive";
 let isGenerating = false;
+let activeGenerateController: AbortController | null = null;
+let activeTestController: AbortController | null = null;
+let isTestingConnection = false;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let refreshSeq = 0;
 
@@ -147,6 +161,7 @@ const btnExpBackup = document.getElementById("exp-backup") as HTMLButtonElement;
 const sumModeSelect = document.getElementById("sum-mode") as HTMLSelectElement;
 const sumTemplateSelect = document.getElementById("sum-template") as HTMLSelectElement;
 const btnGenerate = document.getElementById("sum-generate") as HTMLButtonElement;
+const btnCancelGenerate = document.getElementById("sum-cancel") as HTMLButtonElement;
 const speakerStatsEl = document.getElementById("hub-speaker-stats")!;
 const summaryOutputEl = document.getElementById("hub-summary-output")!;
 
@@ -173,6 +188,8 @@ const lblByokApiKey = document.getElementById("lbl-byok-apikey")!;
 const byokKeyStatus = document.getElementById("byok-key-status")!;
 const byokApiKeyInput = document.getElementById("byok-apikey") as HTMLInputElement;
 const btnClearKey = document.getElementById("btn-clear-key") as HTMLButtonElement;
+const byokTestStatus = document.getElementById("byok-test-status")!;
+const btnByokTest = document.getElementById("btn-byok-test") as HTMLButtonElement;
 const dlgByokCancel = document.getElementById("dlg-byok-cancel") as HTMLButtonElement;
 const dlgByokSave = document.getElementById("dlg-byok-save") as HTMLButtonElement;
 
@@ -200,7 +217,71 @@ function populateTemplateSelect(): void {
   }
 }
 
+function localizeSelectOptions(): void {
+  // 1. Platform filter dropdown
+  platformFilterSelect.setAttribute("aria-label", t(currentLang, "ariaFilterSource"));
+  const platformLabels: Record<string, string> = {
+    all: t(currentLang, "allPlatforms"),
+    "google-meet": getPlatformLabel("google-meet", currentLang),
+    "microsoft-teams": getPlatformLabel("microsoft-teams", currentLang),
+    "zoom-web": getPlatformLabel("zoom-web", currentLang),
+    manual: getPlatformLabel("manual", currentLang),
+    imported: getPlatformLabel("imported", currentLang),
+  };
+  for (const opt of Array.from(platformFilterSelect.options)) {
+    const label = platformLabels[opt.value];
+    if (label) opt.textContent = label;
+  }
+
+  // 2. Transcript tag filter dropdown
+  tagFilterSelect.setAttribute("aria-label", t(currentLang, "ariaFilterTag"));
+  const tagFilterLabels: Record<string, string> = {
+    all: t(currentLang, "allTags"),
+    highlight: `⭐ ${getTagLabel("highlight", currentLang)}`,
+    action: `✅ ${getTagLabel("action", currentLang)}`,
+    decision: `📌 ${getTagLabel("decision", currentLang)}`,
+    question: `❓ ${getTagLabel("question", currentLang)}`,
+  };
+  for (const opt of Array.from(tagFilterSelect.options)) {
+    const label = tagFilterLabels[opt.value];
+    if (label) opt.textContent = label;
+  }
+
+  // 3. Inline note composer tag dropdown
+  noteTagSelect.setAttribute("aria-label", t(currentLang, "ariaNoteTag"));
+  const noteTagLabels: Record<string, string> = {
+    none: t(currentLang, "noteTagNone"),
+    highlight: `⭐ ${getTagLabel("highlight", currentLang)}`,
+    action: `✅ ${getTagLabel("action", currentLang)}`,
+    decision: `📌 ${getTagLabel("decision", currentLang)}`,
+    question: `❓ ${getTagLabel("question", currentLang)}`,
+  };
+  for (const opt of Array.from(noteTagSelect.options)) {
+    const label = noteTagLabels[opt.value];
+    if (label) opt.textContent = label;
+  }
+
+  // 4. BYOK provider dropdown
+  const providerLabels: Record<string, string> = {
+    openai: t(currentLang, "providerOpenai"),
+    anthropic: t(currentLang, "providerAnthropic"),
+    gemini: t(currentLang, "providerGemini"),
+    ollama: t(currentLang, "providerOllama"),
+  };
+  for (const opt of Array.from(byokProviderSelect.options)) {
+    const label = providerLabels[opt.value];
+    if (label) opt.textContent = label;
+  }
+
+  // 5. Accessible labels on remaining selects & inputs
+  speakerFilterSelect.setAttribute("aria-label", t(currentLang, "ariaFilterSpeaker"));
+  sumModeSelect.setAttribute("aria-label", t(currentLang, "ariaSummaryEngine"));
+  sumTemplateSelect.setAttribute("aria-label", t(currentLang, "ariaSummaryTemplate"));
+  titleInput.setAttribute("aria-label", t(currentLang, "ariaMeetingTitle"));
+}
+
 function applyLocalizedLabels(): void {
+  applyDocumentLanguage(currentLang, t(currentLang, "pageTitleHub"));
   brandTitle.textContent = t(currentLang, "brandName");
   brandSub.textContent = t(currentLang, "brandSub");
   btnByok.textContent = t(currentLang, "byokSettings");
@@ -238,6 +319,8 @@ function applyLocalizedLabels(): void {
   btnGenerate.textContent = isGenerating
     ? t(currentLang, "generating")
     : t(currentLang, "generateSummary");
+  btnCancelGenerate.textContent = t(currentLang, "cancelGenerate");
+  btnCancelGenerate.hidden = !isGenerating;
 
   dlgDeleteTitle.textContent = t(currentLang, "confirmDeleteTitle");
   dlgDeleteBody.textContent = t(currentLang, "confirmDeleteBody");
@@ -254,10 +337,15 @@ function applyLocalizedLabels(): void {
   errByokModel.textContent = t(currentLang, "byokModelError");
   lblByokApiKey.textContent = t(currentLang, "byokApiKey");
   btnClearKey.textContent = t(currentLang, "byokClearKey");
+  btnByokTest.textContent = isTestingConnection
+    ? t(currentLang, "byokTesting")
+    : t(currentLang, "byokTestBtn");
   dlgByokCancel.textContent = t(currentLang, "cancel");
   dlgByokSave.textContent = t(currentLang, "saveSettings");
 
+  localizeSelectOptions();
   populateTemplateSelect();
+  syncByokKeyStatus();
 }
 
 function renderLiveBadge(): void {
@@ -288,7 +376,7 @@ function renderMeetingList(): void {
   }
 
   for (const m of filtered) {
-    const dateStr = new Date(m.startedAt).toISOString().slice(0, 10);
+    const dateStr = formatIsoDate(m.startedAt);
     const dur = formatDuration(m.startedAt, m.endedAt);
     const item = el(
       "button",
@@ -317,11 +405,22 @@ async function toggleUtteranceTag(u: UtteranceRecord, tag: Exclude<UtteranceTag,
   if (!selectedBundle) return;
   const nextTag: UtteranceTag = u.tag === tag ? "none" : tag;
   const updated: UtteranceRecord = { ...u, tag: nextTag, pinned: nextTag === "highlight" };
-  await putUtterance(updated);
-  selectedBundle.utterances = selectedBundle.utterances.map((item) =>
-    item.id === u.id ? updated : item,
-  );
-  renderSelectedMeeting();
+  try {
+    await putUtterance(updated);
+    selectedBundle.utterances = selectedBundle.utterances.map((item) =>
+      item.id === u.id ? updated : item,
+    );
+    renderSelectedMeeting();
+    void sendRuntimeMessage({
+      type: "MUTEJOT_NOTIFY_UPDATE",
+      reason: "tag",
+      meetingId: selectedBundle.meeting.id,
+      utteranceId: u.id,
+      tag: nextTag,
+    });
+  } catch (err) {
+    showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+  }
 }
 
 function renderSelectedMeeting(): void {
@@ -364,7 +463,7 @@ function renderSelectedMeeting(): void {
 
   // Metadata bar
   clearChildren(meetingMetaEl);
-  const dateStr = new Date(meeting.startedAt).toISOString().slice(0, 10);
+  const dateStr = formatIsoDate(meeting.startedAt);
   const maxSec = utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
   const dur = formatDuration(meeting.startedAt, meeting.endedAt, maxSec);
   const totalWords = utterances.reduce((s, u) => s + countWords(u.text), 0);
@@ -525,7 +624,7 @@ btnNew.addEventListener("click", async () => {
   const now = Date.now();
   const meeting: MeetingRecord = {
     id: createId("mtg"),
-    title: currentLang === "zh-CN" ? `手动会议笔记 ${new Date(now).toISOString().slice(0, 10)}` : `Meeting Notes ${new Date(now).toISOString().slice(0, 10)}`,
+    title: currentLang === "zh-CN" ? `手动会议笔记 ${formatIsoDate(now)}` : `Meeting Notes ${formatIsoDate(now)}`,
     platform: "manual",
     url: "",
     startedAt: now,
@@ -537,10 +636,15 @@ btnNew.addEventListener("click", async () => {
     tags: [],
     status: "ended",
   };
-  await putMeeting(meeting);
-  showToast(t(currentLang, "savedToast"));
-  await refreshAll(meeting.id);
-  noteTextInput.focus();
+  try {
+    await putMeeting(meeting);
+    void sendRuntimeMessage({ type: "MUTEJOT_NOTIFY_UPDATE", reason: "state", meetingId: meeting.id });
+    showToast(t(currentLang, "savedToast"));
+    await refreshAll(meeting.id);
+    noteTextInput.focus();
+  } catch (err) {
+    showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+  }
 });
 
 btnDemo.addEventListener("click", async () => {
@@ -554,9 +658,14 @@ btnDemo.addEventListener("click", async () => {
     markdown: summaryMd,
     createdAt: Date.now(),
   });
-  await saveMeetingBundle(demo);
-  showToast(t(currentLang, "demoLoaded"));
-  await refreshAll(demo.meeting.id);
+  try {
+    await saveMeetingBundle(demo);
+    void sendRuntimeMessage({ type: "MUTEJOT_NOTIFY_UPDATE", reason: "state", meetingId: demo.meeting.id });
+    showToast(t(currentLang, "demoLoaded"));
+    await refreshAll(demo.meeting.id);
+  } catch (err) {
+    showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+  }
 });
 
 btnImport.addEventListener("click", () => {
@@ -574,6 +683,11 @@ fileImportInput.addEventListener("change", async () => {
       for (const b of importedBundles) {
         await saveMeetingBundle(b);
       }
+      void sendRuntimeMessage({
+        type: "MUTEJOT_NOTIFY_UPDATE",
+        reason: "state",
+        meetingId: importedBundles[0]?.meeting.id,
+      });
       showToast(`${t(currentLang, "importSuccess")} (${importedBundles.length})`);
       await refreshAll(importedBundles[0]?.meeting.id ?? null);
     } else {
@@ -584,11 +698,20 @@ fileImportInput.addEventListener("change", async () => {
         utterances: parsed.utterances,
         summaries: [],
       });
+      void sendRuntimeMessage({
+        type: "MUTEJOT_NOTIFY_UPDATE",
+        reason: "state",
+        meetingId: parsed.meeting.id,
+      });
       showToast(t(currentLang, "importSuccess"));
       await refreshAll(parsed.meeting.id);
     }
   } catch (err) {
-    showToast(`${t(currentLang, "importFailed")}${err instanceof Error ? err.message : String(err)}`);
+    showToast(
+      isQuotaExceededError(err)
+        ? t(currentLang, "quotaExceededToast")
+        : `${t(currentLang, "importFailed")}${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 });
 
@@ -600,33 +723,50 @@ titleInput.addEventListener("change", async () => {
     return;
   }
   selectedBundle.meeting.title = nextTitle;
-  await putMeeting(selectedBundle.meeting);
-  meetings = meetings.map((m) => (m.id === selectedBundle!.meeting.id ? { ...selectedBundle!.meeting } : m));
-  renderMeetingList();
-  showToast(t(currentLang, "savedToast"));
+  try {
+    await putMeeting(selectedBundle.meeting);
+    void sendRuntimeMessage({
+      type: "MUTEJOT_NOTIFY_UPDATE",
+      reason: "state",
+      meetingId: selectedBundle.meeting.id,
+    });
+    meetings = meetings.map((m) => (m.id === selectedBundle!.meeting.id ? { ...selectedBundle!.meeting } : m));
+    renderMeetingList();
+    showToast(t(currentLang, "savedToast"));
+  } catch (err) {
+    showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+  }
 });
 
 btnDelete.addEventListener("click", () => {
   if (!selectedBundle) return;
+  dlgDelete.returnValue = "";
   dlgDelete.showModal();
 });
 
-dlgDeleteCancel.addEventListener("click", () => dlgDelete.close());
-dlgDeleteConfirm.addEventListener("click", async () => {
-  const idToDelete = selectedBundle?.meeting.id;
-  dlgDelete.close();
-  if (!idToDelete) return;
-  await deleteMeetingCascade(idToDelete);
-  selectedMeetingId = null;
-  selectedBundle = null;
-  await refreshAll(null);
+dlgDeleteCancel.addEventListener("click", () => dlgDelete.close("cancel"));
+dlgDeleteConfirm.addEventListener("click", () => dlgDelete.close("confirm"));
+
+attachDialogBehavior(dlgDelete, {
+  lightDismiss: true,
+  onClose: (choice) => {
+    if (choice !== "confirm") return;
+    const idToDelete = selectedBundle?.meeting.id;
+    if (!idToDelete) return;
+    void (async () => {
+      await deleteMeetingCascade(idToDelete);
+      await sendRuntimeMessage({ type: "MUTEJOT_MEETING_DELETED", meetingId: idToDelete });
+      selectedMeetingId = null;
+      selectedBundle = null;
+      await refreshAll(null);
+    })();
+  },
 });
 
 noteForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   if (!noteForm.checkValidity()) {
-    noteTextInput.reportValidity();
-    noteTextInput.focus();
+    focusFirstInvalidField(noteForm);
     return;
   }
   if (!selectedBundle) {
@@ -652,14 +792,23 @@ noteForm.addEventListener("submit", async (ev) => {
   selectedBundle.meeting.utteranceCount = selectedBundle.utterances.length;
   selectedBundle.meeting.wordCount = selectedBundle.utterances.reduce((s, u) => s + countWords(u.text), 0);
   selectedBundle.meeting.participants = Array.from(new Set(selectedBundle.utterances.map((u) => u.speaker)));
-  await putMeetingAndUtterance(selectedBundle.meeting, utt);
-
-  noteTextInput.value = "";
-  noteTextInput.setAttribute("aria-invalid", "false");
-  meetings = meetings.map((m) => (m.id === selectedBundle!.meeting.id ? { ...selectedBundle!.meeting } : m));
-  renderMeetingList();
-  renderSelectedMeeting();
-  showToast(t(currentLang, "savedToast"));
+  try {
+    await putMeetingAndUtterance(selectedBundle.meeting, utt);
+    void sendRuntimeMessage({
+      type: "MUTEJOT_NOTIFY_UPDATE",
+      reason: "caption",
+      meetingId: selectedBundle.meeting.id,
+    });
+    noteTextInput.value = "";
+    resetFormValidationState(noteForm);
+    meetings = meetings.map((m) => (m.id === selectedBundle!.meeting.id ? { ...selectedBundle!.meeting } : m));
+    renderMeetingList();
+    renderSelectedMeeting();
+    showToast(t(currentLang, "savedToast"));
+  } catch (err) {
+    selectedBundle.utterances.pop();
+    showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+  }
 });
 
 // ============================================================================
@@ -702,7 +851,7 @@ btnCopyMd.addEventListener("click", async () => {
     lang: currentLang,
   });
   const ok = await copyTextToClipboard(md);
-  showToast(ok ? t(currentLang, "copiedMarkdown") : "Clipboard unavailable");
+  showToast(ok ? t(currentLang, "copiedMarkdown") : t(currentLang, "clipboardUnavailable"));
 });
 
 btnExpMd.addEventListener("click", () => {
@@ -781,6 +930,12 @@ sumTemplateSelect.addEventListener("change", () => {
   summaryTemplateId = (sumTemplateSelect.value as SummaryTemplateId) || "executive";
 });
 
+btnCancelGenerate.addEventListener("click", () => {
+  if (activeGenerateController) {
+    activeGenerateController.abort();
+  }
+});
+
 // IMPORTANT: For BYOK mode, requestOriginPermissionSync() is called SYNCHRONOUSLY before any await!
 btnGenerate.addEventListener("click", () => {
   if (!selectedBundle || isGenerating) return;
@@ -797,7 +952,14 @@ btnGenerate.addEventListener("click", () => {
       createdAt: Date.now(),
     };
     bundle.summaries.unshift(rec);
-    void putSummary(rec);
+    void putSummary(rec).then(
+      () => {
+        void sendRuntimeMessage({ type: "MUTEJOT_NOTIFY_UPDATE", reason: "summary", meetingId: bundle.meeting.id });
+      },
+      (err) => {
+        if (isQuotaExceededError(err)) showToast(t(currentLang, "quotaExceededToast"));
+      },
+    );
     renderSelectedMeeting();
     showToast(t(currentLang, "savedToast"));
     return;
@@ -812,6 +974,8 @@ btnGenerate.addEventListener("click", () => {
   }
 
   const permissionPromise = requestOriginPermissionSync(originPattern);
+  const controller = new AbortController();
+  activeGenerateController = controller;
   isGenerating = true;
   applyLocalizedLabels();
   renderSelectedMeeting();
@@ -828,6 +992,8 @@ btnGenerate.addEventListener("click", () => {
         bundle.utterances,
         { ...byokSettings, templateId: summaryTemplateId },
         currentLang,
+        fetch,
+        { signal: controller.signal },
       );
       const rec: SummaryRecord = {
         id: createId("sum"),
@@ -840,10 +1006,20 @@ btnGenerate.addEventListener("click", () => {
       };
       bundle.summaries.unshift(rec);
       await putSummary(rec);
+      void sendRuntimeMessage({ type: "MUTEJOT_NOTIFY_UPDATE", reason: "summary", meetingId: bundle.meeting.id });
       showToast(t(currentLang, "savedToast"));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        showToast(t(currentLang, "generationCancelled"));
+      } else if (isQuotaExceededError(err)) {
+        showToast(t(currentLang, "quotaExceededToast"));
+      } else {
+        showToast(err instanceof Error ? err.message : String(err));
+      }
     } finally {
+      if (activeGenerateController === controller) {
+        activeGenerateController = null;
+      }
       isGenerating = false;
       applyLocalizedLabels();
       renderSelectedMeeting();
@@ -862,23 +1038,63 @@ function syncByokKeyStatus(): void {
   }
 }
 
+function setByokTestFeedback(msg: string, state: "neutral" | "ok" | "err" = "neutral"): void {
+  if (!msg) {
+    byokTestStatus.hidden = true;
+    byokTestStatus.textContent = "";
+    byokTestStatus.className = "byok-test-status";
+    return;
+  }
+  byokTestStatus.hidden = false;
+  byokTestStatus.textContent = msg;
+  byokTestStatus.className =
+    state === "ok"
+      ? "byok-test-status is-ok"
+      : state === "err"
+        ? "byok-test-status is-err"
+        : "byok-test-status";
+}
+
 function openByokDialog(): void {
+  resetFormValidationState(byokForm);
   byokProviderSelect.value = byokSettings.provider;
   byokBaseUrlInput.value = byokSettings.baseUrl;
   byokModelInput.value = byokSettings.model;
   byokApiKeyInput.value = "";
   syncByokKeyStatus();
+  setByokTestFeedback("");
+  dlgByok.returnValue = "";
   dlgByok.showModal();
 }
 
 btnByok.addEventListener("click", openByokDialog);
-dlgByokCancel.addEventListener("click", () => dlgByok.close());
+dlgByokCancel.addEventListener("click", () => dlgByok.close("cancel"));
+
+attachDialogBehavior(dlgByok, {
+  lightDismiss: false,
+  onClose: () => {
+    if (activeTestController) {
+      activeTestController.abort();
+      activeTestController = null;
+    }
+    isTestingConnection = false;
+    btnByokTest.disabled = false;
+    btnByokTest.textContent = t(currentLang, "byokTestBtn");
+    resetFormValidationState(byokForm);
+  },
+});
+
+byokBaseUrlInput.addEventListener("input", () => {
+  byokBaseUrlInput.setCustomValidity("");
+});
 
 byokProviderSelect.addEventListener("change", () => {
   const nextProv = byokProviderSelect.value as ByokProvider;
   const preset = DEFAULT_BYOK_ENDPOINTS[nextProv];
   byokBaseUrlInput.value = preset.baseUrl;
+  byokBaseUrlInput.setCustomValidity("");
   byokModelInput.value = preset.model;
+  setByokTestFeedback("");
 });
 
 btnClearKey.addEventListener("click", async () => {
@@ -887,6 +1103,74 @@ btnClearKey.addEventListener("click", async () => {
   await saveByokSettings(byokSettings);
   syncByokKeyStatus();
   showToast(t(currentLang, "savedToast"));
+});
+
+// IMPORTANT: Test Connection MUST call requestOriginPermissionSync() SYNCHRONOUSLY on click tick 1!
+btnByokTest.addEventListener("click", () => {
+  if (isTestingConnection) return;
+
+  const baseUrlVal = byokBaseUrlInput.value.trim();
+  const originPattern = extractOriginPattern(baseUrlVal);
+  if (!originPattern) {
+    byokBaseUrlInput.setCustomValidity(t(currentLang, "byokBaseUrlError"));
+  } else {
+    byokBaseUrlInput.setCustomValidity("");
+  }
+  if (!byokForm.checkValidity()) {
+    focusFirstInvalidField(byokForm);
+    return;
+  }
+
+  const candidateProvider = byokProviderSelect.value as ByokProvider;
+  const candidateKey = byokApiKeyInput.value.trim() || byokSettings.apiKey.trim();
+  if (candidateProvider !== "ollama" && !candidateKey) {
+    setByokTestFeedback(t(currentLang, "byokNeedsConfig"), "err");
+    byokApiKeyInput.focus();
+    return;
+  }
+
+  // Synchronous user-gesture permission request — ZERO await before this call!
+  const permissionPromise = requestOriginPermissionSync(originPattern!);
+  const candidateSettings: ByokSettings = {
+    provider: candidateProvider,
+    baseUrl: baseUrlVal,
+    model: byokModelInput.value.trim(),
+    apiKey: candidateKey,
+    templateId: summaryTemplateId,
+  };
+
+  const controller = new AbortController();
+  activeTestController = controller;
+  isTestingConnection = true;
+  btnByokTest.disabled = true;
+  btnByokTest.textContent = t(currentLang, "byokTesting");
+  setByokTestFeedback(t(currentLang, "byokTesting"), "neutral");
+
+  void (async () => {
+    try {
+      const granted = await permissionPromise;
+      if (!granted) {
+        setByokTestFeedback(t(currentLang, "byokPermDenied"), "err");
+        return;
+      }
+      await testByokConnection(candidateSettings, fetch, { signal: controller.signal });
+      setByokTestFeedback(t(currentLang, "byokTestOk"), "ok");
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setByokTestFeedback(
+          `${t(currentLang, "byokTestFail")}${err instanceof Error ? err.message : String(err)}`,
+          "err",
+        );
+      }
+    } finally {
+      if (activeTestController === controller) {
+        activeTestController = null;
+      }
+      isTestingConnection = false;
+      btnByokTest.disabled = false;
+      btnByokTest.textContent = t(currentLang, "byokTestBtn");
+    }
+  })();
 });
 
 byokForm.addEventListener("submit", async (ev) => {
@@ -900,7 +1184,7 @@ byokForm.addEventListener("submit", async (ev) => {
   }
 
   if (!byokForm.checkValidity()) {
-    byokForm.reportValidity();
+    focusFirstInvalidField(byokForm);
     return;
   }
 
@@ -913,7 +1197,7 @@ byokForm.addEventListener("submit", async (ev) => {
     templateId: summaryTemplateId,
   };
   await saveByokSettings(byokSettings);
-  dlgByok.close();
+  dlgByok.close("save");
   showToast(t(currentLang, "savedToast"));
 });
 
@@ -938,6 +1222,14 @@ subscribeThemePreference((theme) => {
   currentTheme = theme;
   applyThemeToDocument(theme);
   applyLocalizedLabels();
+});
+
+subscribeLanguagePreference((lang) => {
+  currentLang = lang;
+  applyLocalizedLabels();
+  renderLiveBadge();
+  renderMeetingList();
+  renderSelectedMeeting();
 });
 
 ext?.runtime?.onMessage?.addListener?.((msg: RuntimeMessage) => {

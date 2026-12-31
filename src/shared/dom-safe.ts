@@ -304,15 +304,28 @@ export function escapeXml(input: string): string {
     .replace(/'/g, "&apos;");
 }
 
+const WINDOWS_RESERVED_FILENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+export function stripControlChars(input: string): string {
+  if (!input) return "";
+  return String(input).replace(CONTROL_CHARS_RE, "");
+}
+
 export function slugifyFilename(title: string, fallback = "mutejot-meeting"): string {
-  const cleaned = String(title || "")
+  const cleaned = stripControlChars(String(title || ""))
     .trim()
+    .replace(/[<>:"/\\|?*]+/g, " ")
     .replace(/[^\p{L}\p{N}\s_-]+/gu, "")
     .replace(/[\s_]+/g, "-")
     .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 64);
-  return cleaned || fallback;
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64)
+    .replace(/[-.]+$/g, "");
+  if (!cleaned) return fallback;
+  if (WINDOWS_RESERVED_FILENAME_RE.test(cleaned)) {
+    return `${fallback}-${cleaned.toLowerCase()}`;
+  }
+  return cleaned;
 }
 
 /**
@@ -326,10 +339,11 @@ export function maskApiKey(rawKey: string): string {
 }
 
 /**
- * Appends inline Markdown bold (`**text**`) and code (`` `code` ``) safely into a parent element.
+ * Appends inline Markdown bold (`**text**`), italic (`*text*`), and code (`` `code` ``)
+ * safely into a parent element using pure DOM nodes (zero innerHTML).
  */
 function appendInlineMarkdown(parent: HTMLElement, text: string): void {
-  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const tokenRe = /(\*\*[^*]+\*\*|\*(?!\s)[^*]+(?<!\s)\*|`[^`]+`)/g;
   let lastIdx = 0;
   let match: RegExpExecArray | null;
   while ((match = tokenRe.exec(text)) !== null) {
@@ -339,6 +353,8 @@ function appendInlineMarkdown(parent: HTMLElement, text: string): void {
     const token = match[0];
     if (token.startsWith("**") && token.endsWith("**")) {
       parent.appendChild(el("strong", { text: token.slice(2, -2) }));
+    } else if (token.startsWith("*") && token.endsWith("*")) {
+      parent.appendChild(el("em", { text: token.slice(1, -1) }));
     } else if (token.startsWith("`") && token.endsWith("`")) {
       parent.appendChild(el("code", { text: token.slice(1, -1) }));
     }
@@ -363,6 +379,13 @@ export function renderMarkdownToFragment(markdown: string): DocumentFragment {
     const trimmed = rawLine.trim();
 
     if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(?:-{3,}|\*{3,})$/.test(trimmed)) {
+      frag.appendChild(el("hr", { className: "md-hr" }));
       i++;
       continue;
     }

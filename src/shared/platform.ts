@@ -72,8 +72,8 @@ export function openSidebarSync(windowId?: number): OpenSidebarSyncResult {
 }
 
 /**
- * Extracts a safe MV3 host origin permission pattern (`https://host/*` or `http://127.0.0.1/*`)
- * from a user-configured BYOK endpoint URL. Rejects insecure non-localhost `http://` URLs.
+ * Extracts a safe MV3 host origin permission pattern (`https://host/*` or `http://127.0.0.1/*` / `http://localhost/*`)
+ * from a user-configured BYOK endpoint URL. Rejects insecure non-localhost `http://` URLs and embedded credentials.
  */
 export function extractOriginPattern(endpointUrl: string): string | null {
   if (!endpointUrl || typeof endpointUrl !== "string") return null;
@@ -83,17 +83,32 @@ export function extractOriginPattern(endpointUrl: string): string | null {
   } catch {
     return null;
   }
+  if (parsed.username || parsed.password) return null;
   const host = parsed.hostname.toLowerCase();
+  if (!host || host.includes("..")) return null;
   if (parsed.protocol === "https:") {
     return `https://${host}/*`;
   }
-  if (
-    parsed.protocol === "http:" &&
-    (host === "127.0.0.1" || host === "localhost" || host === "[::1]")
-  ) {
+  if (parsed.protocol === "http:" && (host === "127.0.0.1" || host === "localhost")) {
     return `http://${host}/*`;
   }
   return null;
+}
+
+/**
+ * Extracts a normalized meeting route key (`origin + pathname`, without volatile query/hash)
+ * for detecting SPA meeting transitions inside the same browser tab.
+ */
+export function extractMeetingRoute(rawUrl: string): string {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+    return `${parsed.origin.toLowerCase()}${pathname}`;
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -329,6 +344,37 @@ export async function loadLanguagePreference(fallback: UiLanguage): Promise<UiLa
   return fallback;
 }
 
+export function applyDocumentLanguage(
+  lang: UiLanguage,
+  pageTitle?: string,
+  doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
+): void {
+  if (!doc?.documentElement) return;
+  doc.documentElement.lang = lang;
+  if (pageTitle) {
+    doc.title = pageTitle;
+  }
+}
+
+export function subscribeLanguagePreference(onChange: (lang: UiLanguage) => void): void {
+  const storageApi = g.browser?.storage ?? g.chrome?.storage;
+  storageApi?.onChanged?.addListener?.(
+    (changes: Record<string, { newValue?: unknown }>, areaName?: string) => {
+      const nv = changes?.[LANG_STORAGE_KEY]?.newValue;
+      if ((!areaName || areaName === "local") && (nv === "en" || nv === "zh-CN")) {
+        onChange(nv);
+      }
+    },
+  );
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("storage", (ev: StorageEvent) => {
+      if (ev.key === LANG_STORAGE_KEY && (ev.newValue === "en" || ev.newValue === "zh-CN")) {
+        onChange(ev.newValue);
+      }
+    });
+  }
+}
+
 export async function saveLanguagePreference(lang: UiLanguage): Promise<void> {
   try {
     if (typeof localStorage !== "undefined") {
@@ -407,21 +453,125 @@ export async function saveByokSettings(settings: ByokSettings): Promise<void> {
 }
 
 // ============================================================================
-// Modern Web Guidance: Sync `aria-invalid` & `aria-describedby` with `:user-invalid`
+// Modern Web Guidance: Native <dialog> Close Reset (`returnValue = ''`) & Light-Dismiss Fallback
 // ============================================================================
+export interface DialogBehaviorOptions {
+  lightDismiss?: boolean;
+  onClose?: (returnValue: string) => void;
+}
+
+export function attachDialogBehavior(
+  dialog: HTMLDialogElement,
+  options: DialogBehaviorOptions = {},
+): void {
+  dialog.addEventListener("close", () => {
+    const chosen = dialog.returnValue || "";
+    dialog.returnValue = "";
+    options.onClose?.(chosen);
+  });
+
+  if (options.lightDismiss && typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElement.prototype)) {
+    const isOutside = (ev: PointerEvent): boolean => {
+      const rect = dialog.getBoundingClientRect();
+      return (
+        ev.clientX < rect.left ||
+        ev.clientX > rect.right ||
+        ev.clientY < rect.top ||
+        ev.clientY > rect.bottom
+      );
+    };
+    let pressedOutside = false;
+    dialog.addEventListener("pointerdown", (ev) => {
+      pressedOutside = isOutside(ev);
+    });
+    dialog.addEventListener("pointerup", (ev) => {
+      if (pressedOutside && isOutside(ev)) {
+        dialog.close("");
+      }
+      pressedOutside = false;
+    });
+  }
+}
+
+// ============================================================================
+// Modern Web Guidance: Sync `aria-invalid`, `aria-describedby` & Polite Live Announcer with `:user-invalid`
+// ============================================================================
+function linkFieldError(el: HTMLElement, shown: boolean): void {
+  const errorId = el.dataset.error;
+  if (!errorId) return;
+  const ids = (el.getAttribute("aria-describedby") || "")
+    .split(/\s+/)
+    .filter((id) => id && id !== errorId);
+  if (shown) ids.push(errorId);
+  if (ids.length) el.setAttribute("aria-describedby", ids.join(" "));
+  else el.removeAttribute("aria-describedby");
+}
+
+export function resetFormValidationState(form: HTMLFormElement): void {
+  for (const ctrl of Array.from(form.elements)) {
+    if (
+      ctrl instanceof HTMLInputElement ||
+      ctrl instanceof HTMLSelectElement ||
+      ctrl instanceof HTMLTextAreaElement
+    ) {
+      ctrl.setCustomValidity("");
+      ctrl.setAttribute("aria-invalid", "false");
+      linkFieldError(ctrl, false);
+    }
+  }
+}
+
+export function focusFirstInvalidField(form: HTMLFormElement): HTMLElement | null {
+  for (const ctrl of Array.from(form.elements)) {
+    if (
+      ctrl instanceof HTMLInputElement ||
+      ctrl instanceof HTMLSelectElement ||
+      ctrl instanceof HTMLTextAreaElement
+    ) {
+      if (!ctrl.validity.valid) {
+        ctrl.setAttribute("aria-invalid", "true");
+        linkFieldError(ctrl, true);
+        ctrl.focus();
+        return ctrl;
+      }
+    }
+  }
+  return null;
+}
+
 export function bindAccessibleValidation(root: ParentNode = document): void {
-  const linkError = (el: HTMLElement, shown: boolean) => {
-    const errorId = el.dataset.error;
-    if (!errorId) return;
-    const ids = (el.getAttribute("aria-describedby") || "")
-      .split(/\s+/)
-      .filter((id) => id && id !== errorId);
-    if (shown) ids.push(errorId);
-    if (ids.length) el.setAttribute("aria-describedby", ids.join(" "));
-    else el.removeAttribute("aria-describedby");
+  // One polite screen-reader live region per document for post-blur/change error announcements
+  let announcer: HTMLDivElement | null = null;
+  if (typeof document !== "undefined" && document.body) {
+    announcer = document.getElementById("mutejot-a11y-announcer") as HTMLDivElement | null;
+    if (!announcer) {
+      announcer = document.createElement("div");
+      announcer.id = "mutejot-a11y-announcer";
+      announcer.setAttribute("aria-live", "polite");
+      announcer.className = "visually-hidden";
+      document.body.appendChild(announcer);
+    }
+  }
+
+  let announceTimer: ReturnType<typeof setTimeout> | null = null;
+  let announcedField: HTMLElement | null = null;
+  const announced = new WeakSet<HTMLElement>();
+
+  const announceError = (el: HTMLElement) => {
+    if (!announcer || !el.dataset.error) return;
+    const errNode = document.getElementById(el.dataset.error);
+    if (!errNode) return;
+    const msg = (errNode.textContent || "").replace(/\s+/g, " ").trim();
+    if (!msg) return;
+    if (announceTimer) clearTimeout(announceTimer);
+    announcer.textContent = "";
+    announcedField = el;
+    announceTimer = setTimeout(() => {
+      if (announcer) announcer.textContent = msg;
+    }, 400);
   };
 
-  const syncAria = (target: EventTarget | null, fromInvalidEvent = false) => {
+  const syncAria = (target: EventTarget | null, fromInvalidEvent = false, shouldAnnounce = false) => {
     if (!(target instanceof HTMLElement)) return;
     if (!target.matches("input, select, textarea")) return;
     let isInvalid = false;
@@ -438,8 +588,22 @@ export function bindAccessibleValidation(root: ParentNode = document): void {
     ) {
       isInvalid = !target.validity.valid;
     }
-    target.setAttribute("aria-invalid", isInvalid ? "true" : "false");
-    linkError(target, isInvalid);
+    if (isInvalid) {
+      if (shouldAnnounce && !announced.has(target)) {
+        announceError(target);
+        announced.add(target);
+      }
+      target.setAttribute("aria-invalid", "true");
+      linkFieldError(target, true);
+    } else {
+      target.setAttribute("aria-invalid", "false");
+      linkFieldError(target, false);
+      announced.delete(target);
+      if (announcedField === target && announcer) {
+        if (announceTimer) clearTimeout(announceTimer);
+        announcer.textContent = "";
+      }
+    }
   };
 
   root.querySelectorAll("input, select, textarea").forEach((ctrl) => {
@@ -448,21 +612,28 @@ export function bindAccessibleValidation(root: ParentNode = document): void {
     }
   });
 
-  root.addEventListener("blur", (ev) => syncAria(ev.target), true);
-  root.addEventListener("change", (ev) => syncAria(ev.target), true);
+  root.addEventListener("blur", (ev) => syncAria(ev.target, false, true), true);
+  root.addEventListener("change", (ev) => syncAria(ev.target, false, true), true);
   root.addEventListener("input", (ev) => {
     if (ev.target instanceof HTMLElement && ev.target.hasAttribute("aria-invalid")) {
-      syncAria(ev.target);
+      syncAria(ev.target, false, false);
     }
   });
-  root.addEventListener("invalid", (ev) => syncAria(ev.target, true), true);
+  root.addEventListener(
+    "invalid",
+    (ev) => {
+      if (ev.target instanceof HTMLElement) announced.add(ev.target);
+      syncAria(ev.target, true, false);
+    },
+    true,
+  );
   root.addEventListener(
     "reset",
     (ev) => {
       if (ev.target instanceof HTMLFormElement) {
         const form = ev.target;
         setTimeout(() => {
-          Array.from(form.elements).forEach((el) => syncAria(el));
+          Array.from(form.elements).forEach((el) => syncAria(el, false, false));
         }, 0);
       }
     },

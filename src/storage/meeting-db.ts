@@ -13,8 +13,9 @@
  *    URL sanitization, and prototype-pollution (`__proto__`/`constructor`/`prototype`) rejection.
  */
 import { countWords, normalizeCaptionText, normalizeSpeakerName } from "../core/caption-merger.js";
-import { sanitizeMeetingUrl } from "../shared/dom-safe.js";
+import { sanitizeMeetingUrl, stripControlChars } from "../shared/dom-safe.js";
 import {
+  clampTimestampMs,
   createId,
   type MeetingBundle,
   type MeetingPlatform,
@@ -26,6 +27,20 @@ import {
   type UtteranceRecord,
   type UtteranceTag,
 } from "../shared/types.js";
+
+export class StorageQuotaError extends Error {
+  constructor(message = "Local browser storage quota exceeded") {
+    super(message);
+    this.name = "StorageQuotaError";
+  }
+}
+
+export function isQuotaExceededError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof StorageQuotaError) return true;
+  const name = typeof (err as { name?: unknown }).name === "string" ? (err as { name: string }).name : "";
+  return name === "QuotaExceededError" || name === "NS_ERROR_DOM_QUOTA_REACHED";
+}
 
 export const DB_NAME = "mutejot_db";
 export const DB_VERSION = 1;
@@ -100,10 +115,18 @@ export function openMeetingDb(): Promise<IDBDatabase> {
     };
     req.onsuccess = () => {
       const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        cachedDbPromise = null;
+      };
       db.onclose = () => {
         cachedDbPromise = null;
       };
       resolve(db);
+    };
+    req.onblocked = () => {
+      cachedDbPromise = null;
+      reject(new Error("IndexedDB upgrade blocked by another open MuteJot tab"));
     };
     req.onerror = () => {
       cachedDbPromise = null;
@@ -114,11 +137,18 @@ export function openMeetingDb(): Promise<IDBDatabase> {
   return cachedDbPromise;
 }
 
+function wrapDbError(rawErr: unknown, fallback: string): Error {
+  if (isQuotaExceededError(rawErr)) {
+    return new StorageQuotaError();
+  }
+  return rawErr instanceof Error ? rawErr : new Error(fallback);
+}
+
 function txDone(tx: IDBTransaction): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction error"));
-    tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+    tx.onerror = () => reject(wrapDbError(tx.error, "IndexedDB transaction error"));
+    tx.onabort = () => reject(wrapDbError(tx.error, "IndexedDB transaction aborted"));
   });
 }
 
@@ -164,13 +194,23 @@ export async function putMeetingAndUtterance(
   meeting: MeetingRecord,
   utterance: UtteranceRecord,
 ): Promise<void> {
+  return putMeetingAndUtterances(meeting, [utterance]);
+}
+
+export async function putMeetingAndUtterances(
+  meeting: MeetingRecord,
+  utterances: readonly UtteranceRecord[],
+): Promise<void> {
   const db = await openMeetingDb();
   const tx = db.transaction(["meetings", "utterances"], "readwrite");
   tx.objectStore("meetings").put({
     ...meeting,
     url: sanitizeMeetingUrl(meeting.url),
   });
-  tx.objectStore("utterances").put(utterance);
+  const uttStore = tx.objectStore("utterances");
+  for (const u of utterances) {
+    uttStore.put(u);
+  }
   await txDone(tx);
 }
 
@@ -389,7 +429,7 @@ function assertNoProtoPollution(value: unknown, depth = 0): void {
     }
     return;
   }
-  for (const key of Object.keys(value as Record<string, unknown>)) {
+  for (const key of Object.getOwnPropertyNames(value as Record<string, unknown>)) {
     if (FORBIDDEN_PROTO_KEYS.has(key)) {
       throw new Error(`Rejected unsafe key "${key}" in backup JSON`);
     }
@@ -458,26 +498,21 @@ export function parseMeetingBackupJson(
     }
 
     const meetingId = createId("mtg");
-    const startedAt =
-      typeof m.startedAt === "number" && Number.isFinite(m.startedAt) && m.startedAt > 0
-        ? m.startedAt
-        : Date.now();
-    const endedAt =
-      typeof m.endedAt === "number" && Number.isFinite(m.endedAt) && m.endedAt >= startedAt
-        ? m.endedAt
-        : null;
+    const startedAt = clampTimestampMs(m.startedAt, Date.now());
+    const clampedEnd =
+      typeof m.endedAt === "number" ? clampTimestampMs(m.endedAt, -1) : -1;
+    const endedAt = clampedEnd >= startedAt ? clampedEnd : null;
     const rawPlatform = typeof m.platform === "string" ? (m.platform as MeetingPlatform) : "imported";
     const platform: MeetingPlatform = VALID_PLATFORMS.has(rawPlatform) ? rawPlatform : "imported";
     const language: UiLanguage = m.language === "zh-CN" ? "zh-CN" : "en";
-    const title =
-      typeof m.title === "string" && m.title.trim()
-        ? m.title.trim().slice(0, 160)
-        : "Imported Meeting";
+    const cleanTitle = stripControlChars(typeof m.title === "string" ? m.title : "").trim();
+    const title = cleanTitle ? cleanTitle.slice(0, 160) : "Imported Meeting";
     const url = typeof m.url === "string" ? sanitizeMeetingUrl(m.url) : "";
     const tags = Array.isArray(m.tags)
       ? m.tags
-          .filter((tg): tg is string => typeof tg === "string" && tg.trim().length > 0)
-          .map((tg) => tg.trim().slice(0, 40))
+          .filter((tg): tg is string => typeof tg === "string")
+          .map((tg) => stripControlChars(tg).trim().slice(0, 40))
+          .filter(Boolean)
           .slice(0, 20)
       : [];
 
@@ -490,17 +525,14 @@ export function parseMeetingBackupJson(
         throw new Error(`Backup exceeds maximum utterance limit (${MAX_BACKUP_UTTERANCES})`);
       }
       const u = ru as Record<string, unknown>;
-      const text = normalizeCaptionText(typeof u.text === "string" ? u.text : "").slice(0, 4000);
+      const text = normalizeCaptionText(stripControlChars(typeof u.text === "string" ? u.text : "")).slice(0, 4000);
       if (!text) continue;
-      const speaker = normalizeSpeakerName(typeof u.speaker === "string" ? u.speaker : "Speaker");
+      const speaker = normalizeSpeakerName(stripControlChars(typeof u.speaker === "string" ? u.speaker : "Speaker"));
       const relativeSec =
         typeof u.relativeSec === "number" && Number.isFinite(u.relativeSec) && u.relativeSec >= 0
-          ? Math.round(u.relativeSec)
+          ? Math.min(604_800, Math.round(u.relativeSec))
           : 0;
-      const timestampMs =
-        typeof u.timestampMs === "number" && Number.isFinite(u.timestampMs) && u.timestampMs > 0
-          ? u.timestampMs
-          : startedAt + relativeSec * 1000;
+      const timestampMs = clampTimestampMs(u.timestampMs, startedAt + relativeSec * 1000);
       const rawTag = typeof u.tag === "string" ? (u.tag as UtteranceTag) : "none";
       const tag: UtteranceTag = VALID_TAGS.has(rawTag) ? rawTag : "none";
 
@@ -533,15 +565,12 @@ export function parseMeetingBackupJson(
         id: createId("sum"),
         meetingId,
         provider: VALID_PROVIDERS.has(rawProv) ? rawProv : "offline",
-        ...(typeof s.model === "string" && s.model.trim()
-          ? { model: s.model.trim().slice(0, 120) }
+        ...(typeof s.model === "string" && stripControlChars(s.model).trim()
+          ? { model: stripControlChars(s.model).trim().slice(0, 120) }
           : {}),
         templateId: VALID_TEMPLATES.has(rawTpl) ? rawTpl : "executive",
         markdown,
-        createdAt:
-          typeof s.createdAt === "number" && Number.isFinite(s.createdAt) && s.createdAt > 0
-            ? s.createdAt
-            : Date.now(),
+        createdAt: clampTimestampMs(s.createdAt, Date.now()),
       });
     }
 

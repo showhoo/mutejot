@@ -9,11 +9,13 @@ import { generateOfflineSummary } from "../ai/summarizer.js";
 import { clearChildren, el, renderMarkdownToFragment } from "../shared/dom-safe.js";
 import { detectDefaultLanguage, getTagIcon, getTagLabel, t } from "../shared/i18n.js";
 import {
+  applyDocumentLanguage,
   applyThemeToDocument,
   bindAccessibleValidation,
   copyTextToClipboard,
   cycleThemePreference,
   ext,
+  focusFirstInvalidField,
   formatThemeButtonLabel,
   loadLanguagePreference,
   loadThemePreference,
@@ -21,6 +23,7 @@ import {
   saveLanguagePreference,
   saveThemePreference,
   sendRuntimeMessage,
+  subscribeLanguagePreference,
   subscribeThemePreference,
 } from "../shared/platform.js";
 import {
@@ -36,6 +39,7 @@ import {
 import {
   filterUtterances,
   getMeeting,
+  isQuotaExceededError,
   listMeetings,
   listUtterancesByMeeting,
   putUtterance,
@@ -121,9 +125,20 @@ function renderTagFilters(): void {
 async function toggleUtteranceTag(u: UtteranceRecord, tag: Exclude<UtteranceTag, "none">): Promise<void> {
   const nextTag: UtteranceTag = u.tag === tag ? "none" : tag;
   const updated: UtteranceRecord = { ...u, tag: nextTag, pinned: nextTag === "highlight" };
-  await putUtterance(updated);
-  utterances = utterances.map((item) => (item.id === u.id ? updated : item));
-  renderTranscript();
+  try {
+    await putUtterance(updated);
+    utterances = utterances.map((item) => (item.id === u.id ? updated : item));
+    renderTranscript();
+    void sendRuntimeMessage({
+      type: "MUTEJOT_NOTIFY_UPDATE",
+      reason: "tag",
+      meetingId: u.meetingId,
+      utteranceId: u.id,
+      tag: nextTag,
+    });
+  } catch (err) {
+    showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+  }
 }
 
 function renderTranscript(): void {
@@ -189,7 +204,23 @@ function renderTranscript(): void {
   }
 }
 
+function localizeNoteTagSelect(): void {
+  noteTagSelect.setAttribute("aria-label", t(currentLang, "ariaNoteTag"));
+  const labelByValue: Record<string, string> = {
+    none: t(currentLang, "noteTagNone"),
+    highlight: `⭐ ${getTagLabel("highlight", currentLang)}`,
+    action: `✅ ${getTagLabel("action", currentLang)}`,
+    decision: `📌 ${getTagLabel("decision", currentLang)}`,
+    question: `❓ ${getTagLabel("question", currentLang)}`,
+  };
+  for (const opt of Array.from(noteTagSelect.options)) {
+    const localized = labelByValue[opt.value];
+    if (localized) opt.textContent = localized;
+  }
+}
+
 function render(): void {
+  applyDocumentLanguage(currentLang, t(currentLang, "pageTitleSidebar"));
   titleEl.textContent = t(currentLang, "brandName");
   subtitleEl.textContent = currentMeeting?.title || t(currentLang, "brandSub");
   btnHub.textContent = t(currentLang, "openHub");
@@ -200,7 +231,9 @@ function render(): void {
   noteError.textContent = t(currentLang, "noteRequiredError");
   btnSummary.textContent = t(currentLang, "summaryTitle");
   btnCopyMd.textContent = t(currentLang, "copyMarkdown");
+  btnCloseSummary.setAttribute("aria-label", t(currentLang, "ariaCloseSummary"));
   summaryHeading.textContent = t(currentLang, "modeOffline");
+  localizeNoteTagSelect();
 
   const themeUi = formatThemeButtonLabel(currentLang, currentTheme, true);
   btnTheme.textContent = themeUi.text;
@@ -239,15 +272,18 @@ async function refresh(): Promise<void> {
   const stateRes = await sendRuntimeMessage({ type: "MUTEJOT_GET_ACTIVE_STATE" });
   if (stateRes.state) activeState = stateRes.state;
 
-  let targetMeetingId = activeState.meetingId;
-  if (!targetMeetingId) {
+  let resolvedMeeting: MeetingRecord | null = null;
+  if (activeState.meetingId) {
+    resolvedMeeting = await getMeeting(activeState.meetingId).catch(() => null);
+  }
+  if (!resolvedMeeting) {
     const all = await listMeetings().catch(() => [] as MeetingRecord[]);
-    targetMeetingId = all[0]?.id ?? null;
+    resolvedMeeting = all[0] ?? null;
   }
 
-  if (targetMeetingId) {
-    currentMeeting = await getMeeting(targetMeetingId).catch(() => null);
-    utterances = await listUtterancesByMeeting(targetMeetingId).catch(() => []);
+  if (resolvedMeeting) {
+    currentMeeting = resolvedMeeting;
+    utterances = await listUtterancesByMeeting(resolvedMeeting.id).catch(() => []);
   } else {
     currentMeeting = null;
     utterances = [];
@@ -295,7 +331,7 @@ btnSummary.addEventListener("click", () => {
 btnCopyMd.addEventListener("click", async () => {
   if (!latestSummaryMd) return;
   const ok = await copyTextToClipboard(latestSummaryMd);
-  showToast(ok ? t(currentLang, "copiedMarkdown") : "Clipboard unavailable");
+  showToast(ok ? t(currentLang, "copiedMarkdown") : t(currentLang, "clipboardUnavailable"));
 });
 
 btnCloseSummary.addEventListener("click", () => {
@@ -310,8 +346,7 @@ searchInput.addEventListener("input", () => {
 noteForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   if (!noteForm.checkValidity()) {
-    noteInput.reportValidity();
-    noteInput.focus();
+    focusFirstInvalidField(noteForm);
     return;
   }
   const text = noteInput.value.trim();
@@ -339,6 +374,11 @@ ext?.runtime?.onMessage?.addListener?.((msg: RuntimeMessage) => {
 subscribeThemePreference((theme) => {
   currentTheme = theme;
   applyThemeToDocument(theme);
+  render();
+});
+
+subscribeLanguagePreference((lang) => {
+  currentLang = lang;
   render();
 });
 

@@ -9,6 +9,8 @@ import { analyzeMeetingOffline } from "../ai/summarizer.js";
 import { getPlatformLabel, getTagIcon, getTagLabel } from "../shared/i18n.js";
 import {
   formatDuration,
+  formatIsoDate,
+  formatIsoTimestamp,
   formatRelativeTime,
   type MeetingRecord,
   type SummaryRecord,
@@ -33,7 +35,8 @@ export function exportMarkdown(input: MarkdownExportInput): string {
   const lang: UiLanguage = input.lang ?? meeting.language;
   const isZh = lang === "zh-CN";
   const analysis = analyzeMeetingOffline(utterances);
-  const dateIso = new Date(meeting.startedAt).toISOString();
+  const dateIso = formatIsoTimestamp(meeting.startedAt);
+  const dateOnly = formatIsoDate(meeting.startedAt);
   const maxRelSec = utterances.reduce((m, u) => Math.max(m, u.relativeSec), 0);
   const durationLabel = formatDuration(meeting.startedAt, meeting.endedAt, maxRelSec);
   const participants = Array.from(
@@ -55,8 +58,8 @@ export function exportMarkdown(input: MarkdownExportInput): string {
     `# ${meeting.title}`,
     "",
     isZh
-      ? `- **来源**：${getPlatformLabel(meeting.platform, lang)} · **日期**：${dateIso.slice(0, 10)} · **时长**：${durationLabel} · **发言人**：${participants.length} 位 · **字/词数**：${analysis.totalWords}`
-      : `- **Platform**: ${getPlatformLabel(meeting.platform, lang)} · **Date**: ${dateIso.slice(0, 10)} · **Duration**: ${durationLabel} · **Speakers**: ${participants.length} · **Words**: ${analysis.totalWords}`,
+      ? `- **来源**：${getPlatformLabel(meeting.platform, lang)} · **日期**：${dateOnly} · **时长**：${durationLabel} · **发言人**：${participants.length} 位 · **字/词数**：${analysis.totalWords}`
+      : `- **Platform**: ${getPlatformLabel(meeting.platform, lang)} · **Date**: ${dateOnly} · **Duration**: ${durationLabel} · **Speakers**: ${participants.length} · **Words**: ${analysis.totalWords}`,
     "",
   ];
 

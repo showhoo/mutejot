@@ -91,6 +91,7 @@ export interface ByokSettings {
 export interface ActiveSessionState {
   tabId: number | null;
   meetingId: string | null;
+  meetingRoute?: string;
   platform: MeetingPlatform | null;
   title: string;
   status: "idle" | "live" | "paused";
@@ -175,6 +176,17 @@ export type RuntimeMessage =
       flashText?: string;
     }
   | {
+      type: "MUTEJOT_MEETING_DELETED";
+      meetingId: string;
+    }
+  | {
+      type: "MUTEJOT_NOTIFY_UPDATE";
+      meetingId?: string;
+      reason: "caption" | "state" | "tag" | "delete" | "summary";
+      utteranceId?: string;
+      tag?: UtteranceTag;
+    }
+  | {
       type: "MUTEJOT_BROADCAST_UPDATE";
       meetingId?: string;
       reason: "caption" | "state" | "tag" | "delete" | "summary";
@@ -208,9 +220,38 @@ export function formatRelativeTime(relativeSec: number): string {
   return `${mm}:${ss}`;
 }
 
+export const MIN_SAFE_TIMESTAMP_MS = 946_684_800_000; // 2000-01-01T00:00:00Z
+export const MAX_SAFE_TIMESTAMP_MS = 4_102_444_800_000; // 2100-01-01T00:00:00Z
+
+export function clampTimestampMs(raw: unknown, fallback = Date.now()): number {
+  if (
+    typeof raw === "number" &&
+    Number.isFinite(raw) &&
+    raw >= MIN_SAFE_TIMESTAMP_MS &&
+    raw <= MAX_SAFE_TIMESTAMP_MS
+  ) {
+    return Math.round(raw);
+  }
+  return fallback;
+}
+
+export function formatIsoTimestamp(timestampMs: number): string {
+  const safe = clampTimestampMs(timestampMs);
+  return new Date(safe).toISOString();
+}
+
+export function formatIsoDate(timestampMs: number): string {
+  return formatIsoTimestamp(timestampMs).slice(0, 10);
+}
+
 export function formatDuration(startedAt: number, endedAt: number | null, fallbackSec = 0): string {
-  let sec = fallbackSec;
-  if (endedAt && endedAt > startedAt) {
+  let sec = Number.isFinite(fallbackSec) && fallbackSec > 0 ? Math.floor(fallbackSec) : 0;
+  if (
+    typeof endedAt === "number" &&
+    Number.isFinite(endedAt) &&
+    Number.isFinite(startedAt) &&
+    endedAt > startedAt
+  ) {
     sec = Math.max(sec, Math.round((endedAt - startedAt) / 1000));
   }
   if (sec < 60) return `${Math.max(1, sec)}s`;

@@ -14,24 +14,58 @@ import {
   type UtteranceTag,
 } from "../shared/types.js";
 
-function parseTimestampToSec(raw: string): number {
+const CUE_TS_RE = /^\d+:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?$/;
+const VTT_VOICE_TAG_RE = /<v(?:\.[^>\s]+)*\s+([^>]+)>/i;
+
+function decodeBasicEntities(raw: string): string {
+  return raw
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, "&");
+}
+
+function parseTimestampToSec(raw: string): number | null {
   const clean = raw.trim().replace(",", ".");
+  if (!CUE_TS_RE.test(clean)) return null;
   const parts = clean.split(":").map((p) => Number.parseFloat(p));
-  if (parts.some((n) => !Number.isFinite(n))) return 0;
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
   if (parts.length === 3) {
-    return Math.max(0, Math.round(parts[0]! * 3600 + parts[1]! * 60 + parts[2]!));
+    return Math.min(604_800, Math.max(0, Math.round(parts[0]! * 3600 + parts[1]! * 60 + parts[2]!)));
   }
   if (parts.length === 2) {
-    return Math.max(0, Math.round(parts[0]! * 60 + parts[1]!));
+    return Math.min(604_800, Math.max(0, Math.round(parts[0]! * 60 + parts[1]!)));
   }
-  return Math.max(0, Math.round(parts[0] ?? 0));
+  return Math.min(604_800, Math.max(0, Math.round(parts[0] ?? 0)));
+}
+
+function stripSubtitleMarkup(raw: string): string {
+  return decodeBasicEntities(
+    raw
+      // Strip inline WebVTT timestamps like <00:01:02.500>
+      .replace(/<\d+:\d{2}(?::\d{2})?[.,]\d{1,3}>/g, "")
+      // Strip WebVTT/SRT formatting tags (<i>, <b>, <u>, <c.color>, </v>, <font ...>, etc.)
+      .replace(/<\/?(?:v(?:\.[^>\s]+)*|c(?:\.[^>\s]+)*|i|b|u|ruby|rt|lang|font)(?:\s+[^>]*)?>/gi, "")
+      // Strip any other leftover angle-bracket cue tags
+      .replace(/<\/?[a-z][^>]*>/gi, ""),
+  );
 }
 
 function splitSpeakerAndText(rawLine: string): { speaker: string; text: string } {
-  const clean = normalizeCaptionText(rawLine)
-    // Strip WebVTT <v Speaker Name> tags
-    .replace(/^<v\s+([^>]+)>/i, "$1: ")
-    .replace(/<\/?[^>]+>/g, "");
+  const normalizedRaw = normalizeCaptionText(rawLine);
+
+  // First check WebVTT voice tag anywhere near start (even wrapped in <i><v.cls Name>...</v></i>)
+  const voiceMatch = VTT_VOICE_TAG_RE.exec(normalizedRaw);
+  if (voiceMatch && voiceMatch[1]) {
+    const voiceSpeaker = normalizeSpeakerName(decodeBasicEntities(voiceMatch[1]));
+    const afterVoice = normalizedRaw.replace(VTT_VOICE_TAG_RE, "");
+    const cleanText = normalizeCaptionText(stripSubtitleMarkup(afterVoice));
+    return { speaker: voiceSpeaker, text: cleanText };
+  }
+
+  const clean = normalizeCaptionText(stripSubtitleMarkup(normalizedRaw));
 
   // Match "Alice Chen: We should..." or "张经理：明天前确认..."
   const colonMatch = /^([^:：\n]{1,48})[:：]\s*(.+)$/.exec(clean);
@@ -40,7 +74,7 @@ function splitSpeakerAndText(rawLine: string): { speaker: string; text: string }
     // Avoid mistaking timestamps or URLs like "https://..." for a speaker name
     if (
       !/^https?$/i.test(candidateSpeaker) &&
-      !/^\d{1,2}$/.test(candidateSpeaker) &&
+      !/^\d{1,3}$/.test(candidateSpeaker) &&
       candidateSpeaker.split(/\s+/).length <= 5
     ) {
       return {
@@ -50,6 +84,23 @@ function splitSpeakerAndText(rawLine: string): { speaker: string; text: string }
     }
   }
   return { speaker: "Speaker", text: clean };
+}
+
+function parseCueBodyEntries(bodyLines: readonly string[]): Array<{ speaker: string; text: string }> {
+  // If multiple lines carry separate <v Speaker> tags, preserve each speaker turn cleanly
+  const voiceLines = bodyLines.filter((l) => VTT_VOICE_TAG_RE.test(l));
+  if (voiceLines.length > 1) {
+    const out: Array<{ speaker: string; text: string }> = [];
+    for (const line of bodyLines) {
+      const parsed = splitSpeakerAndText(line);
+      if (parsed.text) out.push(parsed);
+    }
+    return out;
+  }
+  const joined = bodyLines.join(" ").trim();
+  if (!joined) return [];
+  const parsed = splitSpeakerAndText(joined);
+  return parsed.text ? [parsed] : [];
 }
 
 export interface ParsedTranscript {
@@ -92,49 +143,44 @@ export function parseTranscriptText(
   }
 
   const isVttOrSrt =
-    /^WEBVTT/i.test(content) ||
-    /\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3}\s*-->\s*\d{1,2}:\d{2}/.test(content);
+    /^WEBVTT(?:\s|$|-)/i.test(content) ||
+    /\d+:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?\s*-->\s*\d+:\d{2}/.test(content);
 
   if (isVttOrSrt) {
-    const blocks = content.split(/\r?\n\r?\n+/);
-    let fallbackSec = 0;
+    const blocks = content.split(/\r?\n[ \t]*\r?\n+/);
     for (const block of blocks) {
       const lines = block
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean);
       if (lines.length === 0) continue;
-      if (/^WEBVTT/i.test(lines[0]!) || /^NOTE\b/i.test(lines[0]!)) continue;
+      if (/^(?:WEBVTT|NOTE|STYLE|REGION)(?:\b|$)/i.test(lines[0]!)) continue;
 
       const timeLineIdx = lines.findIndex((l) => l.includes("-->"));
       if (timeLineIdx === -1) continue;
 
       const timeLine = lines[timeLineIdx]!;
-      const startPart = timeLine.split("-->")[0]?.trim() ?? "00:00:00.000";
-      const relativeSec = parseTimestampToSec(startPart);
-      fallbackSec = relativeSec;
+      const startPart = timeLine.split("-->")[0]?.trim() ?? "";
+      const parsedSec = parseTimestampToSec(startPart);
+      if (parsedSec === null) continue;
 
       const bodyLines = lines.slice(timeLineIdx + 1);
-      const joined = bodyLines.join(" ").trim();
-      if (!joined) continue;
-
-      const { speaker, text } = splitSpeakerAndText(joined);
-      if (!text) continue;
-
-      utterances.push({
-        id: createId("utt"),
-        meetingId,
-        speaker,
-        text,
-        timestampMs: startedAt + relativeSec * 1000,
-        relativeSec,
-        tag: "none",
-        pinned: false,
-      });
+      const parsedEntries = parseCueBodyEntries(bodyLines);
+      for (const { speaker, text } of parsedEntries) {
+        utterances.push({
+          id: createId("utt"),
+          meetingId,
+          speaker,
+          text,
+          timestampMs: startedAt + parsedSec * 1000,
+          relativeSec: parsedSec,
+          tag: "none",
+          pinned: false,
+        });
+      }
     }
-    void fallbackSec;
   } else {
-    // Plain text: supports "[00:01:20] Alice: ...", "01:20 Alice: ...", "Alice: ...", or plain lines
+    // Plain text: supports "[01:02:20] Alice: ...", "01:20 Alice: ...", "Alice: ...", or plain lines
     const lines = content.split(/\r?\n/);
     let seqSec = 0;
     for (const rawLine of lines) {
@@ -144,14 +190,26 @@ export function parseTranscriptText(
       let relativeSec = seqSec;
       let rest = trimmed;
 
-      const bracketTs = /^\[(\d{1,2}:\d{2}(?::\d{2})?)\]\s*(.+)$/.exec(trimmed);
-      const bareTs = /^(\d{1,2}:\d{2}(?::\d{2})?)\s+(.+)$/.exec(trimmed);
+      const bracketTs = /^\[(\d+:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)\]\s*(.+)$/.exec(trimmed);
+      const bareTs = /^(\d+:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)\s+(.+)$/.exec(trimmed);
       if (bracketTs) {
-        relativeSec = parseTimestampToSec(bracketTs[1]!);
-        rest = bracketTs[2]!;
+        const parsed = parseTimestampToSec(bracketTs[1]!);
+        if (parsed !== null) {
+          relativeSec = parsed;
+          seqSec = parsed + 10;
+          rest = bracketTs[2]!;
+        } else {
+          seqSec += 12;
+        }
       } else if (bareTs) {
-        relativeSec = parseTimestampToSec(bareTs[1]!);
-        rest = bareTs[2]!;
+        const parsed = parseTimestampToSec(bareTs[1]!);
+        if (parsed !== null) {
+          relativeSec = parsed;
+          seqSec = parsed + 10;
+          rest = bareTs[2]!;
+        } else {
+          seqSec += 12;
+        }
       } else {
         seqSec += 12;
       }

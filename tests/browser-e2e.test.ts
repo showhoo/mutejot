@@ -5,6 +5,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { createSampleMeetingBundle } from "../src/core/transcript-parser.js";
+import { exportInteractiveHtml } from "../src/export/html-exporter.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -251,6 +253,22 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
 </body>
 </html>`;
 
+  const exportedXssDemo = createSampleMeetingBundle("en");
+  exportedXssDemo.utterances[0]!.speaker = `Maya </script><img src=x onerror="window.__mjXss=1">`;
+  exportedXssDemo.utterances[0]!.text = `Hello </script><img src=x onerror="window.__mjXss=1"> launch checklist`;
+  const exportedHtmlDoc = exportInteractiveHtml({
+    meeting: exportedXssDemo.meeting,
+    utterances: exportedXssDemo.utterances,
+    summary: {
+      id: "sum_e2e",
+      meetingId: exportedXssDemo.meeting.id,
+      provider: "offline",
+      templateId: "executive",
+      markdown: "## Summary\n- **Key**: check *italics* & `code`",
+      createdAt: Date.now(),
+    },
+  });
+
   let server: http.Server | null = null;
   let chromeProc: ChildProcess | null = null;
   let cdp: MinimalCdpSession | null = null;
@@ -264,6 +282,11 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
       if (reqUrl === "/meet-fixture") {
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
         res.end(meetFixtureHtml);
+        return;
+      }
+      if (reqUrl === "/exported-html") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", Connection: "close" });
+        res.end(exportedHtmlDoc);
         return;
       }
       if (reqUrl.startsWith("/ext/")) {
@@ -499,7 +522,7 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
         themeBtn.click();
         const theme3 = document.documentElement.getAttribute("data-theme");
 
-        // 3. Test native <dialog> BYOK modal open + invalid URL submit validation + close
+        // 3. Test native <dialog> BYOK modal open + invalid URL submit validation + close + returnValue reset
         document.getElementById("hub-btn-byok").click();
         const dlg = document.getElementById("dlg-byok");
         const dialogOpen = dlg.open;
@@ -509,6 +532,13 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
         const ariaInvalidAfterSubmit = baseInput.getAttribute("aria-invalid");
         const describedByAfterSubmit = baseInput.getAttribute("aria-describedby") || "";
         document.getElementById("dlg-byok-cancel").click();
+        await new Promise((r) => setTimeout(r, 30));
+        const byokReturnValueAfterClose = dlg.returnValue;
+
+        // 4. Verify hidden Stop button stays display:none when idle, and note form .field-error appears on invalid submit
+        const cancelBtnDisplay = getComputedStyle(document.getElementById("sum-cancel")).display;
+        document.getElementById("hub-note-submit").click();
+        const noteErrorDisplay = getComputedStyle(document.getElementById("hub-note-error")).display;
 
         return {
           uttCards,
@@ -521,8 +551,11 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
           theme3,
           dialogOpen,
           dialogClosedAfterCancel: !dlg.open,
+          byokReturnValueAfterClose,
           ariaInvalidAfterSubmit,
-          describedByAfterSubmit
+          describedByAfterSubmit,
+          cancelBtnDisplay,
+          noteErrorDisplay
         };
       })()`,
       true,
@@ -540,8 +573,74 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
     assert.equal(hubCheck.theme3, null);
     assert.equal(hubCheck.dialogOpen, true);
     assert.equal(hubCheck.dialogClosedAfterCancel, true);
+    assert.equal(hubCheck.byokReturnValueAfterClose, "");
     assert.equal(hubCheck.ariaInvalidAfterSubmit, "true");
     assert.match(hubCheck.describedByAfterSubmit, /err-byok-baseurl/);
+    assert.equal(hubCheck.cancelBtnDisplay, "none");
+    assert.notEqual(hubCheck.noteErrorDisplay, "none");
+
+    // ------------------------------------------------------------------------
+    // PART C: Live Exported Interactive HTML (Zero XSS + Interactive Search/Speaker/Tag/Theme Filters)
+    // ------------------------------------------------------------------------
+    await cdp.send("Page.navigate", { url: `${baseUrl}/exported-html` });
+    for (let i = 0; i < 60; i++) {
+      const ready = await cdp.evaluate<boolean>(
+        'document.readyState === "complete" && Boolean(document.getElementById("mj-search"))',
+        false,
+      );
+      if (ready) break;
+      await sleep(60);
+    }
+
+    const htmlCheck = await cdp.evaluate<any>(
+      `(() => {
+        const total = document.querySelectorAll(".utt-card").length;
+        const countVisible = () => [...document.querySelectorAll(".utt-card")].filter((c) => !c.hidden).length;
+
+        // 1. Search filter
+        const q = document.getElementById("mj-search");
+        q.value = "ollama";
+        q.dispatchEvent(new Event("input"));
+        const afterSearch = countVisible();
+        q.value = "";
+        q.dispatchEvent(new Event("input"));
+
+        // 2. Speaker filter
+        const spk = document.getElementById("mj-speaker");
+        spk.selectedIndex = 1;
+        spk.dispatchEvent(new Event("change"));
+        const afterSpeaker = countVisible();
+        spk.value = "all";
+        spk.dispatchEvent(new Event("change"));
+
+        // 3. Tag filter
+        const tg = document.getElementById("mj-tag");
+        tg.value = "action";
+        tg.dispatchEvent(new Event("change"));
+        const afterTag = countVisible();
+
+        // 4. Theme toggle
+        document.getElementById("mj-theme").click();
+        const themeAfterClick = document.documentElement.getAttribute("data-theme");
+
+        return {
+          xssTriggered: Boolean(window.__mjXss),
+          total,
+          afterSearch,
+          afterSpeaker,
+          afterTag,
+          themeAfterClick
+        };
+      })()`,
+      false,
+    );
+
+    assert.equal(htmlCheck.xssTriggered, false, "Exported HTML MUST NOT execute injected XSS");
+    assert.ok(htmlCheck.total >= 6);
+    assert.ok(htmlCheck.afterSearch >= 1 && htmlCheck.afterSearch < htmlCheck.total);
+    assert.ok(htmlCheck.afterSpeaker >= 1 && htmlCheck.afterSpeaker < htmlCheck.total);
+    assert.ok(htmlCheck.afterTag >= 2 && htmlCheck.afterTag < htmlCheck.total);
+    assert.ok(htmlCheck.themeAfterClick === "dark" || htmlCheck.themeAfterClick === "light");
 
     assert.deepEqual(cdp.runtimeExceptions, [], "Expected zero browser Runtime exceptions");
     assert.deepEqual(cdp.consoleErrors, [], "Expected zero browser console/log errors");

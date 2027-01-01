@@ -46,10 +46,11 @@ English (with built-in Simplified Chinese `zh_CN` localization)
 
 | Asset | Dimensions | Status | Filename |
 |-------|-----------|--------|----------|
-| Store Icon [REQUIRED] | 128×128 PNG | ✅ Ready | `extension/icons/icon-128.png` |
-| Screenshot 1 [REQUIRED] | 1280×800 | ⬜ Capture before submission | `assets/store-screenshots/01-silent-meeting-captions-and-live-sidebar.png` |
-| Screenshot 2 [RECOMMENDED] | 1280×800 | ⬜ Capture before submission | `assets/store-screenshots/02-offline-and-byok-ai-meeting-summaries.png` |
-| Screenshot 3 [RECOMMENDED] | 1280×800 | ⬜ Capture before submission | `assets/store-screenshots/03-five-offline-exporters-and-privacy-vault.png` |
+| Store Icon [REQUIRED] | 128×128 PNG (CWS) / 300×300 PNG (Edge) | Ready | `extension/icons/icon-128.png` / `assets/store-screenshots/edge-logo-300x300.png` |
+| Small Promo Tile [RECOMMENDED] | 440×280 PNG | Ready | `assets/store-screenshots/promo-small-440x280.png` |
+| Screenshot 1 [REQUIRED] | 1280×800 | Ready | `assets/store-screenshots/01-silent-meeting-captions-and-live-sidebar.png` |
+| Screenshot 2 [RECOMMENDED] | 1280×800 | Ready | `assets/store-screenshots/02-offline-and-byok-ai-meeting-summaries.png` |
+| Screenshot 3 [RECOMMENDED] | 1280×800 | Ready | `assets/store-screenshots/03-five-offline-exporters-and-privacy-vault.png` |
 
 ### Screenshot Notes
 1. **Screenshot 1**: Live Google Meet / Teams call view with MuteJot's unobtrusive floating control pill and Chrome Side Panel displaying real-time speaker-grouped captions and 1-click highlight/action tags.
@@ -66,7 +67,7 @@ English (with built-in Simplified Chinese `zh_CN` localization)
 | `unlimitedStorage` | permissions | Allows users to store long multi-hour meeting transcripts and summaries in local IndexedDB without hitting the default 5 MB quota. |
 | `tabs` | permissions | Identifies the active meeting tab to synchronize the floating control pill, cleanly stops recording when the meeting tab closes, and opens the full-page Meeting Vault tab. |
 | `sidePanel` | permissions | Displays the real-time live caption feed, keyword search, quick tagging, and offline summary drawer in Chrome's native Side Panel alongside active calls. |
-| `https://meet.google.com/*`, `https://teams.microsoft.com/*`, `https://teams.live.com/*`, `https://*.zoom.us/*`, `https://app.zoom.us/*` | host_permissions | Scoped exclusively to the three supported browser meeting platforms so MuteJot can observe live closed captions directly on the page without adding a meeting bot. |
+| `https://meet.google.com/*`, `https://teams.microsoft.com/*`, `https://teams.cloud.microsoft/*`, `https://teams.live.com/*`, `https://*.zoom.us/*`, `https://app.zoom.us/*` | host_permissions | Scoped exclusively to the three supported browser meeting platforms (including new Microsoft Teams web host `teams.cloud.microsoft`) so MuteJot can observe live closed captions directly on the page without adding a meeting bot. |
 | `https://api.openai.com/*`, `https://api.anthropic.com/*`, `https://generativelanguage.googleapis.com/*`, `http://127.0.0.1/*`, `http://localhost/*`, `https://*/*` | optional_host_permissions | Not requested at install. Requested dynamically for a single chosen origin only when a user explicitly configures and invokes the optional BYOK AI or local Ollama summary feature. |
 
 ---

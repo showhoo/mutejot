@@ -20,6 +20,7 @@ import {
   loadLanguagePreference,
   loadThemePreference,
   openHubTab,
+  requiresWindowIdForSidebar,
   resetFormValidationState,
   saveLanguagePreference,
   saveThemePreference,
@@ -337,7 +338,10 @@ function localizeNoteTagSelect(): void {
 function render(
   transcriptOpts: boolean | { autoScrollIfAtBottom?: boolean; forceScrollToBottom?: boolean } = false,
 ): void {
-  applyDocumentLanguage(currentLang, t(currentLang, "pageTitleSidebar"));
+  applyDocumentLanguage(
+    currentLang,
+    t(currentLang, requiresWindowIdForSidebar() ? "pageTitleSidePanel" : "pageTitleSidebar"),
+  );
   titleEl.textContent = t(currentLang, "brandName");
   subtitleEl.textContent = currentMeeting?.title || t(currentLang, "brandSub");
   btnHub.textContent = t(currentLang, "openHubCompact");

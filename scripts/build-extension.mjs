@@ -63,6 +63,21 @@ const staticSkip = new Set(["manifest.base.json"]);
 copyDirRecursive(extSrcDir, distFirefoxDir, staticSkip);
 copyDirRecursive(extSrcDir, distChromiumDir, staticSkip);
 
+// Align Chromium static initial HTML wording with Chrome Side Panel (zero FOUC before JS runs)
+for (const [relFile, pairs] of [
+  ["popup.html", [[">Open Sidebar<", ">Open Side Panel<"]]],
+  ["sidebar.html", [["<title>MuteJot Live Sidebar</title>", "<title>MuteJot Live Side Panel</title>"]]],
+]) {
+  const full = path.join(distChromiumDir, relFile);
+  if (fs.existsSync(full)) {
+    let html = fs.readFileSync(full, "utf8");
+    for (const [from, to] of pairs) {
+      html = html.replaceAll(from, to);
+    }
+    fs.writeFileSync(full, html);
+  }
+}
+
 // ============================================================================
 // 3. Generate Dual-Target Manifest V3 Files from manifest.base.json
 // ============================================================================

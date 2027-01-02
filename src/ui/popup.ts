@@ -19,6 +19,7 @@ import {
   loadThemePreference,
   openHubTab,
   openSidebarSync,
+  requiresWindowIdForSidebar,
   saveLanguagePreference,
   saveThemePreference,
   sendRuntimeMessage,
@@ -102,7 +103,10 @@ function render(): void {
   btnOpenHub.textContent = t(currentLang, "openHub");
   btnHighlight.textContent = `⭐ ${t(currentLang, "quickHighlight")}`;
   btnAction.textContent = `✅ ${t(currentLang, "quickAction")}`;
-  btnSidebar.textContent = t(currentLang, "openSidebar");
+  btnSidebar.textContent = t(
+    currentLang,
+    requiresWindowIdForSidebar() ? "openSidePanel" : "openSidebar",
+  );
 
   const themeUi = formatThemeButtonLabel(currentLang, currentTheme, true);
   btnTheme.textContent = themeUi.text;
@@ -255,6 +259,9 @@ btnAction.addEventListener("click", async () => {
 
 // Synchronous user-gesture openSidebarSync() — ZERO await before calling!
 btnSidebar.addEventListener("click", () => {
+  const unavailableKey = requiresWindowIdForSidebar()
+    ? "sidePanelUnavailable"
+    : "sidebarUnavailable";
   if (supportsSidebarApi()) {
     const result = openSidebarSync(cachedWindowId);
     if (result.invoked) {
@@ -262,7 +269,7 @@ btnSidebar.addEventListener("click", () => {
         result.promise.then(
           () => window.close(),
           () => {
-            showToast(t(currentLang, "sidebarUnavailable"));
+            showToast(t(currentLang, unavailableKey));
             void openHubTab(activeState.meetingId);
           },
         );
@@ -272,7 +279,7 @@ btnSidebar.addEventListener("click", () => {
       return;
     }
   }
-  showToast(t(currentLang, "sidebarUnavailable"));
+  showToast(t(currentLang, unavailableKey));
   void openHubTab(activeState.meetingId);
 });
 

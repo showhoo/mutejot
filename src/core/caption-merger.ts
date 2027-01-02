@@ -294,7 +294,11 @@ export class CaptionMerger {
       this.utterances = options.initialUtterances.map((u) => ({ ...u }));
       for (const u of this.utterances) {
         const ts = Number.isFinite(u.timestampMs) ? u.timestampMs : this.startedAt;
-        this.lastUpdatedAtById.set(u.id, ts);
+        const lastTouch =
+          typeof u.updatedAtMs === "number" && Number.isFinite(u.updatedAtMs)
+            ? u.updatedAtMs
+            : ts;
+        this.lastUpdatedAtById.set(u.id, lastTouch);
         this.updateWordCountFor(u.id, u.text);
         this.recordParticipant(normalizeSpeakerName(u.speaker));
       }
@@ -377,6 +381,7 @@ export class CaptionMerger {
             const stitched = stitchRollingCaption(candidate.text, text);
             if (stitched) {
               candidate.text = stitched;
+              candidate.updatedAtMs = ts;
               this.updateWordCountFor(candidate.id, stitched);
               this.lastUpdatedAtById.set(candidate.id, ts);
               return { action: "updated", utterance: { ...candidate } };
@@ -391,6 +396,7 @@ export class CaptionMerger {
 
             if (isExtension || isRevision) {
               candidate.text = text;
+              candidate.updatedAtMs = ts;
               this.updateWordCountFor(candidate.id, text);
               this.lastUpdatedAtById.set(candidate.id, ts);
               return { action: "updated", utterance: { ...candidate } };
@@ -420,6 +426,7 @@ export class CaptionMerger {
         // Pure extension ("We need" -> "We need to ship", or punctuation insertion in CJK)
         if (nextNorm && prevNorm && nextNorm.startsWith(prevNorm)) {
           latest.text = text;
+          latest.updatedAtMs = ts;
           if (nodeKey) latest.nodeKey = nodeKey;
           this.updateWordCountFor(latest.id, text);
           this.lastUpdatedAtById.set(latest.id, ts);
@@ -442,6 +449,7 @@ export class CaptionMerger {
         const stitched = stitchRollingCaption(latest.text, text);
         if (stitched) {
           latest.text = stitched;
+          latest.updatedAtMs = ts;
           if (nodeKey) latest.nodeKey = nodeKey;
           this.updateWordCountFor(latest.id, stitched);
           this.lastUpdatedAtById.set(latest.id, ts);
@@ -454,6 +462,7 @@ export class CaptionMerger {
           const overlap = computeTextOverlap(latest.text, text);
           if (overlap >= this.overlapThreshold) {
             latest.text = text;
+            latest.updatedAtMs = ts;
             if (nodeKey) latest.nodeKey = nodeKey;
             this.updateWordCountFor(latest.id, text);
             this.lastUpdatedAtById.set(latest.id, ts);
@@ -463,21 +472,25 @@ export class CaptionMerger {
       }
     }
 
-    // 3. Otherwise append a fresh utterance turn
-    const relativeSec = Math.max(0, Math.round((ts - this.startedAt) / 1000));
+    // 3. Otherwise append a fresh utterance turn with strictly monotonic timestampMs
+    //    so same-batch captions never invert order when rehydrated from IndexedDB by primary key.
+    const prevTs =
+      this.utterances.length > 0 ? this.utterances[this.utterances.length - 1]!.timestampMs : -Infinity;
+    const orderedTs = ts <= prevTs ? prevTs + 1 : ts;
+    const relativeSec = Math.max(0, Math.round((orderedTs - this.startedAt) / 1000));
     const fresh: UtteranceRecord = {
       id: createId("utt"),
       meetingId: this.meetingId,
       speaker,
       text,
-      timestampMs: ts,
+      timestampMs: orderedTs,
       relativeSec,
       tag: "none",
       pinned: false,
       ...(nodeKey ? { nodeKey } : {}),
     };
     this.utterances.push(fresh);
-    this.lastUpdatedAtById.set(fresh.id, ts);
+    this.lastUpdatedAtById.set(fresh.id, orderedTs);
     this.updateWordCountFor(fresh.id, text);
     this.recordParticipant(speaker);
     return { action: "appended", utterance: { ...fresh } };
@@ -497,24 +510,27 @@ export class CaptionMerger {
     if (!cleanText) return null;
     const cleanSpeaker = normalizeSpeakerName(speaker);
     const ts = Number.isFinite(timestampMs) ? timestampMs : Date.now();
+    const prevTs =
+      this.utterances.length > 0 ? this.utterances[this.utterances.length - 1]!.timestampMs : -Infinity;
+    const orderedTs = ts <= prevTs ? prevTs + 1 : ts;
     const relativeSec =
       typeof relativeSecOverride === "number" &&
       Number.isFinite(relativeSecOverride) &&
       relativeSecOverride >= 0
         ? Math.min(604_800, Math.round(relativeSecOverride))
-        : Math.max(0, Math.round((ts - this.startedAt) / 1000));
+        : Math.max(0, Math.round((orderedTs - this.startedAt) / 1000));
     const item: UtteranceRecord = {
       id: createId("utt"),
       meetingId: this.meetingId,
       speaker: cleanSpeaker,
       text: cleanText,
-      timestampMs: ts,
+      timestampMs: orderedTs,
       relativeSec,
       tag,
       pinned: tag === "highlight",
     };
     this.utterances.push(item);
-    this.lastUpdatedAtById.set(item.id, ts);
+    this.lastUpdatedAtById.set(item.id, orderedTs);
     this.updateWordCountFor(item.id, cleanText);
     this.recordParticipant(cleanSpeaker);
     return { ...item };

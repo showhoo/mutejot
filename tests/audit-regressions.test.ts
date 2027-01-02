@@ -1972,3 +1972,94 @@ test("Round-2 Adversarial Audit Regressions: C0 control-char stripping across SR
   assert.match(hubSrc, /if \(activeTestController === controller\)\s*\{\s*activeTestController = null;\s*isTestingConnection = false;/);
   assert.match(hubSrc, /if \(activeGenerateController === controller\)\s*\{\s*activeGenerateController = null;\s*isGenerating = false;/);
 });
+
+test("Audit Round-3: CaptionMerger SW cold-wake updatedAtMs continuity, non-HTML guard, Chrome Side Panel copy & serialized Hub utterance mutations", () => {
+  const root = process.cwd();
+
+  // 1. CaptionMerger persists updatedAtMs so SW termination mid-monologue preserves the 8s rolling merge window
+  const t0 = 1_750_000_000_000;
+  const mergerBeforeSleep = new CaptionMerger({ meetingId: "mtg_r3_sw", startedAt: t0 });
+  const r1 = mergerBeforeSleep.ingest({ speaker: "Bob", text: "We need", timestampMs: t0 });
+  assert.equal(r1.action, "appended");
+  const r2 = mergerBeforeSleep.ingest({
+    speaker: "Bob",
+    text: "We need to ship",
+    timestampMs: t0 + 5_000,
+  });
+  assert.equal(r2.action, "updated");
+  assert.equal(r2.utterance?.timestampMs, t0, "Original timestampMs must remain stable for ordering");
+  assert.equal(r2.utterance?.updatedAtMs, t0 + 5_000, "updatedAtMs must record latest rolling touch");
+
+  // Simulate Chrome MV3 Service Worker forced termination & rehydration from IndexedDB
+  const persistedUtterances = mergerBeforeSleep.getUtterances();
+  const mergerAfterWake = new CaptionMerger({
+    meetingId: "mtg_r3_sw",
+    startedAt: t0,
+    initialUtterances: persistedUtterances,
+  });
+  // Arrives at t0 + 9_000ms (> 8s from t0, but only 4s from t0 + 5_000ms!) without nodeKey
+  const r3 = mergerAfterWake.ingest({
+    speaker: "Bob",
+    text: "We need to ship v0.1.0 on Thursday.",
+    timestampMs: t0 + 9_000,
+  });
+  assert.equal(
+    r3.action,
+    "updated",
+    "Rolling continuation 4s after last update must still merge in-place after SW restart",
+  );
+  assert.equal(mergerAfterWake.getUtteranceCount(), 1);
+  assert.equal(mergerAfterWake.getUtterances()[0]?.text, "We need to ship v0.1.0 on Thursday.");
+
+  // 1b. Same-batch captions sharing one timestampMs get strictly monotonic timestampMs
+  //     so IndexedDB rehydration after SW restart never inverts [Alice, Bob] into [Bob, Alice]
+  const batchMerger = new CaptionMerger({ meetingId: "mtg_r3_batch", startedAt: t0 });
+  const b1 = batchMerger.ingest({ speaker: "Alice", text: "First line in batch.", timestampMs: t0 });
+  const b2 = batchMerger.ingest({ speaker: "Bob", text: "We need to ship", timestampMs: t0 });
+  assert.ok(b1.utterance && b2.utterance);
+  assert.ok(
+    b2.utterance.timestampMs > b1.utterance.timestampMs,
+    "Second utterance in same batch must have strictly greater timestampMs than first",
+  );
+  // Simulate IndexedDB returning utterances in reversed/random primary-key order before listUtterancesByMeeting sort
+  const rehydratedSorted = [b2.utterance, b1.utterance].sort(
+    (a, b) => a.timestampMs - b.timestampMs || a.relativeSec - b.relativeSec,
+  );
+  const afterBatchWake = new CaptionMerger({
+    meetingId: "mtg_r3_batch",
+    startedAt: t0,
+    initialUtterances: rehydratedSorted,
+  });
+  const b3 = afterBatchWake.ingest({
+    speaker: "Bob",
+    text: "We need to ship v0.1.0 cleanly.",
+    timestampMs: t0 + 2_000,
+  });
+  assert.equal(b3.action, "updated");
+  assert.equal(afterBatchWake.getUtteranceCount(), 2);
+  assert.equal(afterBatchWake.getUtterances()[0]?.speaker, "Alice");
+  assert.equal(afterBatchWake.getUtterances()[1]?.text, "We need to ship v0.1.0 cleanly.");
+
+  // 2. caption-observer guards non-HTML documents (SVG/XML/null body) before mounting Shadow DOM
+  const observerSrc = fs.readFileSync(path.join(root, "src", "content", "caption-observer.ts"), "utf8");
+  assert.match(observerSrc, /function isHtmlMeetingDocument\(/);
+  assert.match(observerSrc, /if \(!isHtmlMeetingDocument\(document\)\) return;/);
+
+  // 3. Chromium build uses Chrome Side Panel terminology while Firefox build keeps Sidebar
+  const crPopup = fs.readFileSync(path.join(root, "dist-chromium", "popup.html"), "utf8");
+  const crSidebar = fs.readFileSync(path.join(root, "dist-chromium", "sidebar.html"), "utf8");
+  assert.ok(crPopup.includes(">Open Side Panel<"));
+  assert.ok(!crPopup.includes(">Open Sidebar<"));
+  assert.ok(crSidebar.includes("<title>MuteJot Live Side Panel</title>"));
+
+  const ffPopup = fs.readFileSync(path.join(root, "dist-firefox", "popup.html"), "utf8");
+  const ffSidebar = fs.readFileSync(path.join(root, "dist-firefox", "sidebar.html"), "utf8");
+  assert.ok(ffPopup.includes(">Open Sidebar<"));
+  assert.ok(ffSidebar.includes("<title>MuteJot Live Sidebar</title>"));
+
+  // 4. Hub serializes utterance mutations (delete/edit/tag) & deduplicates identical offline summaries
+  const hubSrc = fs.readFileSync(path.join(root, "src", "ui", "hub.ts"), "utf8");
+  assert.match(hubSrc, /function serializeUtteranceMutation</);
+  assert.match(hubSrc, /async function deleteUtteranceLine[\s\S]*await serializeUtteranceMutation\(/);
+  assert.match(hubSrc, /latest\.provider === "offline" &&\s*latest\.templateId === summaryTemplateId &&\s*latest\.markdown === md/);
+});

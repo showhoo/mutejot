@@ -144,7 +144,14 @@ let isDeletingMeeting = false;
 let isRenamingSpeaker = false;
 let isSubmittingNote = false;
 let isExportingDocx = false;
+let utteranceMutationChain: Promise<unknown> = Promise.resolve();
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+function serializeUtteranceMutation<T>(fn: () => Promise<T>): Promise<T> {
+  const next = utteranceMutationChain.then(fn, fn);
+  utteranceMutationChain = next.catch(() => undefined);
+  return next;
+}
 let refreshSeq = 0;
 let editingUtteranceId: string | null = null;
 let pendingBroadcastRefresh = false;
@@ -582,35 +589,40 @@ async function copyUtteranceLine(u: UtteranceRecord): Promise<void> {
 }
 
 async function deleteUtteranceLine(u: UtteranceRecord): Promise<void> {
-  const targetBundle = selectedBundle;
-  if (!targetBundle) return;
-  const targetId = targetBundle.meeting.id;
-  const nextUtterances = targetBundle.utterances.filter((item) => item.id !== u.id);
-  const nextMeeting = recomputeMeetingMetadata(targetBundle.meeting, nextUtterances);
-  try {
-    await deleteUtteranceAndUpdateMeeting(nextMeeting, u.id);
-    meetings = meetings.map((m) => (m.id === targetId ? { ...nextMeeting } : m));
-    if (selectedBundle && selectedBundle.meeting.id === targetId) {
-      selectedBundle.utterances = nextUtterances;
-      selectedBundle.meeting = nextMeeting;
-      hubRevealedTailIds.delete(u.id);
-      if (editingUtteranceId === u.id) {
-        editingUtteranceId = null;
+  const expectedMeetingId = selectedBundle?.meeting.id;
+  if (!expectedMeetingId) return;
+  await serializeUtteranceMutation(async () => {
+    const targetBundle = selectedBundle;
+    if (!targetBundle || targetBundle.meeting.id !== expectedMeetingId) return;
+    if (!targetBundle.utterances.some((item) => item.id === u.id)) return;
+    const targetId = targetBundle.meeting.id;
+    const nextUtterances = targetBundle.utterances.filter((item) => item.id !== u.id);
+    const nextMeeting = recomputeMeetingMetadata(targetBundle.meeting, nextUtterances);
+    try {
+      await deleteUtteranceAndUpdateMeeting(nextMeeting, u.id);
+      meetings = meetings.map((m) => (m.id === targetId ? { ...nextMeeting } : m));
+      if (selectedBundle && selectedBundle.meeting.id === targetId) {
+        selectedBundle.utterances = nextUtterances;
+        selectedBundle.meeting = nextMeeting;
+        hubRevealedTailIds.delete(u.id);
+        if (editingUtteranceId === u.id) {
+          editingUtteranceId = null;
+        }
+        renderSelectedMeeting();
+        flushPendingRefreshIfIdle();
       }
-      renderSelectedMeeting();
-      flushPendingRefreshIfIdle();
+      void sendRuntimeMessage({
+        type: "MUTEJOT_NOTIFY_UPDATE",
+        reason: "delete",
+        meetingId: targetId,
+        utteranceId: u.id,
+      });
+      renderMeetingList();
+      showToast(t(currentLang, "lineDeleted"));
+    } catch (err) {
+      showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
     }
-    void sendRuntimeMessage({
-      type: "MUTEJOT_NOTIFY_UPDATE",
-      reason: "delete",
-      meetingId: targetId,
-      utteranceId: u.id,
-    });
-    renderMeetingList();
-    showToast(t(currentLang, "lineDeleted"));
-  } catch (err) {
-    showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
-  }
+  });
 }
 
 async function saveEditedUtterance(
@@ -618,43 +630,49 @@ async function saveEditedUtterance(
   nextSpeakerRaw: string,
   nextTextRaw: string,
 ): Promise<boolean> {
-  const targetBundle = selectedBundle;
-  if (!targetBundle) return false;
-  const targetId = targetBundle.meeting.id;
+  const expectedMeetingId = selectedBundle?.meeting.id;
+  if (!expectedMeetingId) return false;
   const cleanText = normalizeCaptionText(nextTextRaw);
   if (!cleanText) {
     showToast(t(currentLang, "editLineEmptyError"));
     return false;
   }
-  const cleanSpeaker = normalizeSpeakerName(nextSpeakerRaw || u.speaker);
-  const updated: UtteranceRecord = { ...u, speaker: cleanSpeaker, text: cleanText };
-  const nextUtterances = targetBundle.utterances.map((item) =>
-    item.id === u.id ? updated : item,
-  );
-  const nextMeeting = recomputeMeetingMetadata(targetBundle.meeting, nextUtterances);
-  try {
-    await putMeetingAndUtterance(nextMeeting, updated);
-    meetings = meetings.map((m) => (m.id === targetId ? { ...nextMeeting } : m));
-    if (selectedBundle && selectedBundle.meeting.id === targetId) {
-      selectedBundle.utterances = nextUtterances;
-      selectedBundle.meeting = nextMeeting;
-      editingUtteranceId = null;
-      renderSelectedMeeting();
-      flushPendingRefreshIfIdle();
+  return serializeUtteranceMutation(async () => {
+    const targetBundle = selectedBundle;
+    if (!targetBundle || targetBundle.meeting.id !== expectedMeetingId) return false;
+    const latestU = targetBundle.utterances.find((item) => item.id === u.id);
+    if (!latestU) return false;
+    const targetId = targetBundle.meeting.id;
+    const cleanSpeaker = normalizeSpeakerName(nextSpeakerRaw || latestU.speaker);
+    const updated: UtteranceRecord = { ...latestU, speaker: cleanSpeaker, text: cleanText };
+    const nextUtterances = targetBundle.utterances.map((item) =>
+      item.id === u.id ? updated : item,
+    );
+    const nextMeeting = recomputeMeetingMetadata(targetBundle.meeting, nextUtterances);
+    try {
+      await putMeetingAndUtterance(nextMeeting, updated);
+      meetings = meetings.map((m) => (m.id === targetId ? { ...nextMeeting } : m));
+      if (selectedBundle && selectedBundle.meeting.id === targetId) {
+        selectedBundle.utterances = nextUtterances;
+        selectedBundle.meeting = nextMeeting;
+        editingUtteranceId = null;
+        renderSelectedMeeting();
+        flushPendingRefreshIfIdle();
+      }
+      void sendRuntimeMessage({
+        type: "MUTEJOT_NOTIFY_UPDATE",
+        reason: "edit",
+        meetingId: targetId,
+        utteranceId: u.id,
+      });
+      renderMeetingList();
+      showToast(t(currentLang, "savedToast"));
+      return true;
+    } catch (err) {
+      showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
+      return false;
     }
-    void sendRuntimeMessage({
-      type: "MUTEJOT_NOTIFY_UPDATE",
-      reason: "edit",
-      meetingId: targetId,
-      utteranceId: u.id,
-    });
-    renderMeetingList();
-    showToast(t(currentLang, "savedToast"));
-    return true;
-  } catch (err) {
-    showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
-    return false;
-  }
+  });
 }
 
 function openRenameSpeakerDialog(speakerName: string): void {
@@ -673,29 +691,35 @@ function openRenameSpeakerDialog(speakerName: string): void {
 }
 
 async function toggleUtteranceTag(u: UtteranceRecord, tag: Exclude<UtteranceTag, "none">): Promise<void> {
-  const targetBundle = selectedBundle;
-  if (!targetBundle) return;
-  const targetId = targetBundle.meeting.id;
-  const nextTag: UtteranceTag = u.tag === tag ? "none" : tag;
-  const updated: UtteranceRecord = { ...u, tag: nextTag, pinned: nextTag === "highlight" };
-  try {
-    await putUtterance(updated);
-    if (selectedBundle && selectedBundle.meeting.id === targetId) {
-      selectedBundle.utterances = selectedBundle.utterances.map((item) =>
-        item.id === u.id ? updated : item,
-      );
-      renderSelectedMeeting();
+  const expectedMeetingId = selectedBundle?.meeting.id;
+  if (!expectedMeetingId) return;
+  await serializeUtteranceMutation(async () => {
+    const targetBundle = selectedBundle;
+    if (!targetBundle || targetBundle.meeting.id !== expectedMeetingId) return;
+    const latestU = targetBundle.utterances.find((item) => item.id === u.id);
+    if (!latestU) return;
+    const targetId = targetBundle.meeting.id;
+    const nextTag: UtteranceTag = latestU.tag === tag ? "none" : tag;
+    const updated: UtteranceRecord = { ...latestU, tag: nextTag, pinned: nextTag === "highlight" };
+    try {
+      await putUtterance(updated);
+      if (selectedBundle && selectedBundle.meeting.id === targetId) {
+        selectedBundle.utterances = selectedBundle.utterances.map((item) =>
+          item.id === u.id ? updated : item,
+        );
+        renderSelectedMeeting();
+      }
+      void sendRuntimeMessage({
+        type: "MUTEJOT_NOTIFY_UPDATE",
+        reason: "tag",
+        meetingId: targetId,
+        utteranceId: u.id,
+        tag: nextTag,
+      });
+    } catch (err) {
+      showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
     }
-    void sendRuntimeMessage({
-      type: "MUTEJOT_NOTIFY_UPDATE",
-      reason: "tag",
-      meetingId: targetId,
-      utteranceId: u.id,
-      tag: nextTag,
-    });
-  } catch (err) {
-    showToast(isQuotaExceededError(err) ? t(currentLang, "quotaExceededToast") : String(err));
-  }
+  });
 }
 
 function renderSelectedMeeting(options: { revealUtteranceId?: string } = {}): void {
@@ -1835,6 +1859,17 @@ btnGenerate.addEventListener("click", () => {
 
   if (summaryMode === "offline") {
     const md = generateOfflineSummary(bundle.meeting, bundle.utterances, summaryTemplateId, currentLang);
+    const latest = bundle.summaries[0];
+    if (
+      latest &&
+      latest.provider === "offline" &&
+      latest.templateId === summaryTemplateId &&
+      latest.markdown === md
+    ) {
+      renderSelectedMeeting();
+      showToast(t(currentLang, "savedToast"));
+      return;
+    }
     const rec: SummaryRecord = {
       id: createId("sum"),
       meetingId: bundle.meeting.id,

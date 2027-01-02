@@ -48,6 +48,7 @@ export interface UtteranceRecord {
   speaker: string;
   text: string;
   timestampMs: number;
+  updatedAtMs?: number;
   relativeSec: number;
   tag: UtteranceTag;
   pinned: boolean;

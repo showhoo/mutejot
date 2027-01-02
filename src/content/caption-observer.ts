@@ -150,8 +150,21 @@ button.icon-btn {
 }
 `;
 
+function isHtmlMeetingDocument(doc: Document | undefined): boolean {
+  if (!doc || !doc.documentElement) return false;
+  const ct = typeof doc.contentType === "string" ? doc.contentType.toLowerCase() : "";
+  if (ct && ct !== "text/html" && ct !== "application/xhtml+xml") {
+    return false;
+  }
+  if (typeof HTMLElement !== "undefined" && !(doc.documentElement instanceof HTMLElement)) {
+    return false;
+  }
+  return Boolean(doc.body);
+}
+
 function initCaptionObserver(): void {
   if (win.__mutejotObserverInstalled) return;
+  if (!isHtmlMeetingDocument(document)) return;
 
   const platform = resolveEffectivePlatform();
   if (!platform) return;

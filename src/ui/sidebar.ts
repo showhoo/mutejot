@@ -599,5 +599,7 @@ void (async () => {
   currentTheme = theme;
   currentLang = lang;
   applyThemeToDocument(theme);
+  render();
   await refresh();
+  document.documentElement.dataset.mutejotReady = "1";
 })();

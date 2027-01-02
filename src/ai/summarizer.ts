@@ -156,7 +156,9 @@ export function extractKeyTopics(utterances: readonly UtteranceRecord[], maxTopi
 
     // English words / acronyms (>= 2 chars for uppercase acronyms like Q3/AI/CC, >= 3 chars otherwise)
     const enWords = u.text.match(/[A-Za-z][A-Za-z0-9.+-]{1,}/g) ?? [];
-    for (const raw of enWords) {
+    for (const matched of enWords) {
+      const raw = matched.replace(/[.-]+$/, "");
+      if (raw.length < 2) continue;
       const low = raw.toLowerCase();
       const isAcronym = raw.length >= 2 && raw.length <= 6 && /^[A-Z0-9]+$/.test(raw);
       if (!isAcronym && low.length < 3) continue;

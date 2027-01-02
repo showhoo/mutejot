@@ -2063,3 +2063,41 @@ test("Audit Round-3: CaptionMerger SW cold-wake updatedAtMs continuity, non-HTML
   assert.match(hubSrc, /async function deleteUtteranceLine[\s\S]*await serializeUtteranceMutation\(/);
   assert.match(hubSrc, /latest\.provider === "offline" &&\s*latest\.templateId === summaryTemplateId &&\s*latest\.markdown === md/);
 });
+
+test("Audit Round-5: Immediate popup/sidebar localized first render, MV3 SW unhandled-rejection guard, and clean key topic punctuation", () => {
+  const root = process.cwd();
+
+  // 1. Popup and Sidebar paint localized UI & isot.si links immediately after loading prefs (before awaiting SW/IDB)
+  const popupSrc = fs.readFileSync(path.join(root, "src", "ui", "popup.ts"), "utf8");
+  const sidebarSrc = fs.readFileSync(path.join(root, "src", "ui", "sidebar.ts"), "utf8");
+  assert.match(popupSrc, /applyThemeToDocument\(theme\);\s*render\(\);\s*await refreshData\(\);/);
+  assert.match(sidebarSrc, /applyThemeToDocument\(theme\);\s*render\(\);\s*await refresh\(\);/);
+
+  // 2. Background fire-and-forget listeners wrap serializeTask with .catch() to avoid SW unhandled rejections
+  const bgSrc = fs.readFileSync(path.join(root, "src", "background", "background.ts"), "utf8");
+  assert.match(bgSrc, /function runSerializedTask\(fn: \(\) => Promise<unknown>\): void \{\s*void serializeTask\(fn\)\.catch\(\(\) => undefined\);/);
+  assert.equal(/void serializeTask\((?!fn\)\.catch\()/.test(bgSrc), false, "All fire-and-forget listeners must use runSerializedTask");
+
+  // 3. Key topics trim sentence-final periods/hyphens ("upload." -> "upload") while preserving version/tech tokens
+  const now = Date.now();
+  const sample: UtteranceRecord[] = [
+    {
+      id: "u1",
+      meetingId: "m_r5",
+      speaker: "Alice",
+      text: "Verify all export formats before CWS upload. Ship v0.1.0 and C++ parser.",
+      timestampMs: now,
+      relativeSec: 0,
+      tag: "action",
+      pinned: false,
+    },
+  ];
+  const topics = extractKeyTopics(sample, 10);
+  assert.ok(topics.includes("upload"), `Expected clean 'upload' topic, got ${JSON.stringify(topics)}`);
+  assert.equal(topics.includes("upload."), false, "Trailing period must not pollute key topic badge");
+  assert.ok(topics.includes("v0.1.0"), `Expected 'v0.1.0' preserved, got ${JSON.stringify(topics)}`);
+  assert.ok(
+    topics.some((k) => k.toLowerCase() === "c++"),
+    `Expected 'c++' preserved, got ${JSON.stringify(topics)}`,
+  );
+});

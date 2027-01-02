@@ -66,6 +66,10 @@ function serializeTask<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
+function runSerializedTask(fn: () => Promise<unknown>): void {
+  void serializeTask(fn).catch(() => undefined);
+}
+
 async function loadActiveState(): Promise<ActiveSessionState> {
   // Prefer MV3 storage.session exclusively when supported (survives SW/Event Page sleep,
   // auto-clears cleanly on browser restart without resurrecting stale tabIds from storage.local).
@@ -795,9 +799,9 @@ ext?.runtime?.onMessage?.addListener?.(
 // ============================================================================
 ext?.commands?.onCommand?.addListener?.((command: string) => {
   if (command === "toggle-capture") {
-    void serializeTask(() => handleToggleCapture("toggle"));
+    runSerializedTask(() => handleToggleCapture("toggle"));
   } else if (command === "quick-highlight") {
-    void serializeTask(() => handleQuickTag("highlight"));
+    runSerializedTask(() => handleQuickTag("highlight"));
   }
 });
 
@@ -805,7 +809,7 @@ ext?.commands?.onCommand?.addListener?.((command: string) => {
 // Tab Close & Navigation Cleanup
 // ============================================================================
 ext?.tabs?.onRemoved?.addListener?.((closedTabId: number) => {
-  void serializeTask(async () => {
+  runSerializedTask(async () => {
     const state = await loadActiveState();
     if (state.tabId === closedTabId) {
       await handleToggleCapture("stop");
@@ -817,7 +821,7 @@ ext?.tabs?.onUpdated?.addListener?.(
   (updatedTabId: number, changeInfo: { url?: string }) => {
     const nextUrl = changeInfo?.url;
     if (!nextUrl) return;
-    void serializeTask(async () => {
+    runSerializedTask(async () => {
       const state = await loadActiveState();
       if (state.tabId !== updatedTabId || state.status === "idle") return;
       const nextPlatform = detectMeetingPlatform(nextUrl);
@@ -845,7 +849,7 @@ ext?.tabs?.onUpdated?.addListener?.(
 
 // Clear stale live badge on install/startup if no active tab exists
 ext?.runtime?.onStartup?.addListener?.(() => {
-  void serializeTask(async () => {
+  runSerializedTask(async () => {
     const state = await loadActiveState();
     if (state.status === "idle") {
       await updateActionBadge(state);

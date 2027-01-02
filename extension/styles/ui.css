@@ -279,6 +279,8 @@ dialog p {
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .byok-test-status.is-ok {
@@ -801,6 +803,7 @@ body.page-sidebar {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   padding: 9px 11px;
+  min-width: 0;
 }
 
 .utterance-head {
@@ -832,6 +835,9 @@ body.page-sidebar {
 .speaker-name {
   font-weight: 700;
   font-size: 12px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .speaker-name-btn {
@@ -846,6 +852,9 @@ body.page-sidebar {
   border-radius: 4px;
   cursor: pointer;
   text-align: left;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .speaker-name-btn:hover,
@@ -919,6 +928,14 @@ body.page-sidebar {
   align-items: center;
   gap: 4px;
   min-width: 0;
+  flex: 1 1 auto;
+}
+
+.speaker-bar-meta-left > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .speaker-rename-chip {
@@ -934,6 +951,7 @@ body.page-sidebar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .speaker-rename-chip:hover,
@@ -1080,9 +1098,17 @@ body.page-hub {
 
 .speaker-bar-meta {
   display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+.speaker-bar-meta > span:last-child {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .speaker-bar-track {
@@ -1104,12 +1130,23 @@ body.page-hub {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   padding: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+#sb-summary-body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .md-heading {
   margin: 12px 0 6px;
   font-size: 14px;
   color: var(--text-primary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .md-heading:first-child {
@@ -1118,6 +1155,8 @@ body.page-hub {
 
 .md-para {
   margin: 0 0 8px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .md-hr {
@@ -1133,6 +1172,8 @@ body.page-hub {
   background: var(--bg-elevated);
   padding: 1px 5px;
   border-radius: 4px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .md-quote {
@@ -1142,6 +1183,8 @@ body.page-hub {
   background: var(--color-accent-soft);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   font-size: 12px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .md-list {
@@ -1151,6 +1194,8 @@ body.page-hub {
 
 .md-list li {
   margin-bottom: 4px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .md-list li.md-task {
@@ -1159,6 +1204,10 @@ body.page-hub {
   display: flex;
   gap: 6px;
   align-items: flex-start;
+}
+
+.md-list li.md-task > span {
+  min-width: 0;
 }
 
 .md-checkbox {
@@ -1198,6 +1247,8 @@ body.page-hub {
   font-weight: 600;
   z-index: 100;
   max-width: calc(100vw - 32px);
+  overflow-wrap: anywhere;
+  word-break: break-word;
   pointer-events: none;
 }
 

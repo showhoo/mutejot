@@ -25,8 +25,10 @@ function yamlEscape(val: string): string {
   return `"${safe.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
+const MULTILINE_CTRL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
+
 function singleLineMd(val: string): string {
-  return String(val || "").replace(/[\r\n\u0085\u2028\u2029]+/g, " ").trim();
+  return stripControlChars(String(val || "").replace(/[\r\n\u0085\u2028\u2029]+/g, " ")).trim();
 }
 
 export interface MarkdownExportInput {
@@ -92,7 +94,13 @@ export function exportMarkdown(input: MarkdownExportInput): string {
 
   // Latest summary (if generated)
   if (summary?.markdown?.trim()) {
-    lines.push(isZh ? "## 会议纪要" : "## Summary", "", summary.markdown.trim(), "");
+    const cleanSummary = summary.markdown
+      .replace(MULTILINE_CTRL_RE, "")
+      .replace(/[\u0085\u2028\u2029]+/g, " ")
+      .trim();
+    if (cleanSummary) {
+      lines.push(isZh ? "## 会议纪要" : "## Summary", "", cleanSummary, "");
+    }
   }
 
   // Speaker share table

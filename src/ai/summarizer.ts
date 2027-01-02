@@ -255,6 +255,15 @@ export function analyzeMeetingOffline(utterances: readonly UtteranceRecord[]): O
   };
 }
 
+const SUMMARY_CTRL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
+
+function cleanInlineSummaryText(raw: string): string {
+  return String(raw || "")
+    .replace(SUMMARY_CTRL_RE, "")
+    .replace(/[\r\n\u0085\u2028\u2029]+/g, " ")
+    .trim();
+}
+
 function buildSpeakerShareMarkdown(stats: readonly SpeakerStat[], isZh: boolean): string[] {
   if (!stats.length) return [];
   const lines = isZh
@@ -271,7 +280,7 @@ function buildSpeakerShareMarkdown(stats: readonly SpeakerStat[], isZh: boolean)
         "| --- | ---: | ---: | ---: | ---: |",
       ];
   for (const s of stats) {
-    const safeSpeaker = s.speaker.replace(/\|/g, "/");
+    const safeSpeaker = cleanInlineSummaryText(s.speaker).replace(/\|/g, "/");
     lines.push(
       `| ${safeSpeaker} | ${s.utteranceCount} | ${s.wordCount} | ${s.sharePercent.toFixed(1)}% | ~${s.estimatedSeconds}s |`,
     );
@@ -348,7 +357,7 @@ function renderOfflineSummaryWithAnalysis(
         lines.push("## 已确认决策");
         const { shown, omitted } = capSummaryItems(analysis.decisions, isExplicitDecision);
         for (const d of shown) {
-          lines.push(`- **${d.speaker}** (${formatRelativeTime(d.relativeSec)}): ${d.text}`);
+          lines.push(`- **${cleanInlineSummaryText(d.speaker)}** (${formatRelativeTime(d.relativeSec)}): ${cleanInlineSummaryText(d.text)}`);
         }
         if (omitted > 0) lines.push(formatOverflowBullet(omitted, true));
         lines.push("");
@@ -357,8 +366,8 @@ function renderOfflineSummaryWithAnalysis(
       if (analysis.actions.length > 0) {
         const { shown, omitted } = capSummaryItems(analysis.actions, isExplicitAction);
         for (const a of shown) {
-          const due = a.deadline ? ` *(时间：${a.deadline})*` : "";
-          lines.push(`- [ ] **${a.speaker}**: ${a.text}${due}`);
+          const due = a.deadline ? ` *(时间：${cleanInlineSummaryText(a.deadline)})*` : "";
+          lines.push(`- [ ] **${cleanInlineSummaryText(a.speaker)}**: ${cleanInlineSummaryText(a.text)}${due}`);
         }
         if (omitted > 0) lines.push(formatOverflowBullet(omitted, true));
       } else {
@@ -369,7 +378,7 @@ function renderOfflineSummaryWithAnalysis(
         lines.push("## 待确认问题");
         const { shown, omitted } = capSummaryItems(analysis.questions, isExplicitQuestion);
         for (const q of shown) {
-          lines.push(`- **${q.speaker}**: ${q.text}`);
+          lines.push(`- **${cleanInlineSummaryText(q.speaker)}**: ${cleanInlineSummaryText(q.text)}`);
         }
         if (omitted > 0) lines.push(formatOverflowBullet(omitted, true));
         lines.push("");
@@ -386,7 +395,7 @@ function renderOfflineSummaryWithAnalysis(
         lines.push("## Key Decisions");
         const { shown, omitted } = capSummaryItems(analysis.decisions, isExplicitDecision);
         for (const d of shown) {
-          lines.push(`- **${d.speaker}** (${formatRelativeTime(d.relativeSec)}): ${d.text}`);
+          lines.push(`- **${cleanInlineSummaryText(d.speaker)}** (${formatRelativeTime(d.relativeSec)}): ${cleanInlineSummaryText(d.text)}`);
         }
         if (omitted > 0) lines.push(formatOverflowBullet(omitted, false));
         lines.push("");
@@ -395,8 +404,8 @@ function renderOfflineSummaryWithAnalysis(
       if (analysis.actions.length > 0) {
         const { shown, omitted } = capSummaryItems(analysis.actions, isExplicitAction);
         for (const a of shown) {
-          const due = a.deadline ? ` *(Due: ${a.deadline})*` : "";
-          lines.push(`- [ ] **${a.speaker}**: ${a.text}${due}`);
+          const due = a.deadline ? ` *(Due: ${cleanInlineSummaryText(a.deadline)})*` : "";
+          lines.push(`- [ ] **${cleanInlineSummaryText(a.speaker)}**: ${cleanInlineSummaryText(a.text)}${due}`);
         }
         if (omitted > 0) lines.push(formatOverflowBullet(omitted, false));
       } else {
@@ -407,7 +416,7 @@ function renderOfflineSummaryWithAnalysis(
         lines.push("## Open Questions");
         const { shown, omitted } = capSummaryItems(analysis.questions, isExplicitQuestion);
         for (const q of shown) {
-          lines.push(`- **${q.speaker}**: ${q.text}`);
+          lines.push(`- **${cleanInlineSummaryText(q.speaker)}**: ${cleanInlineSummaryText(q.text)}`);
         }
         if (omitted > 0) lines.push(formatOverflowBullet(omitted, false));
         lines.push("");
@@ -444,8 +453,12 @@ function renderOfflineSummaryWithAnalysis(
     if (analysis.actions.length > 0) {
       const { shown, omitted } = capSummaryItems(analysis.actions, isExplicitAction);
       for (const a of shown) {
-        const due = a.deadline ? (isZh ? ` — *截止：${a.deadline}*` : ` — *Due: ${a.deadline}*`) : "";
-        lines.push(`- [ ] **${a.speaker}** \`${formatRelativeTime(a.relativeSec)}\`: ${a.text}${due}`);
+        const due = a.deadline
+          ? isZh
+            ? ` — *截止：${cleanInlineSummaryText(a.deadline)}*`
+            : ` — *Due: ${cleanInlineSummaryText(a.deadline)}*`
+          : "";
+        lines.push(`- [ ] **${cleanInlineSummaryText(a.speaker)}** \`${formatRelativeTime(a.relativeSec)}\`: ${cleanInlineSummaryText(a.text)}${due}`);
       }
       if (omitted > 0) lines.push(formatOverflowBullet(omitted, isZh));
     } else {
@@ -471,7 +484,7 @@ function renderOfflineSummaryWithAnalysis(
     if (analysis.decisions.length > 0) {
       const { shown, omitted } = capSummaryItems(analysis.decisions, isExplicitDecision);
       for (const d of shown) {
-        lines.push(`- **${d.speaker}** \`${formatRelativeTime(d.relativeSec)}\`: ${d.text}`);
+        lines.push(`- **${cleanInlineSummaryText(d.speaker)}** \`${formatRelativeTime(d.relativeSec)}\`: ${cleanInlineSummaryText(d.text)}`);
       }
       if (omitted > 0) lines.push(formatOverflowBullet(omitted, isZh));
     } else {
@@ -500,7 +513,7 @@ function renderOfflineSummaryWithAnalysis(
         : utterances.slice(0, Math.min(3, utterances.length));
     const { shown, omitted } = capSummaryItems(rawItems);
     for (const h of shown) {
-      lines.push(`- **${h.speaker}** \`${formatRelativeTime(h.relativeSec)}\`: ${h.text}`);
+      lines.push(`- **${cleanInlineSummaryText(h.speaker)}** \`${formatRelativeTime(h.relativeSec)}\`: ${cleanInlineSummaryText(h.text)}`);
     }
     if (omitted > 0) lines.push(formatOverflowBullet(omitted, isZh));
     lines.push("");
@@ -519,7 +532,7 @@ function renderOfflineSummaryWithAnalysis(
     if (analysis.questions.length > 0) {
       const { shown, omitted } = capSummaryItems(analysis.questions, isExplicitQuestion);
       for (const q of shown) {
-        lines.push(`- **${q.speaker}** \`${formatRelativeTime(q.relativeSec)}\`: ${q.text}`);
+        lines.push(`- **${cleanInlineSummaryText(q.speaker)}** \`${formatRelativeTime(q.relativeSec)}\`: ${cleanInlineSummaryText(q.text)}`);
       }
       if (omitted > 0) lines.push(formatOverflowBullet(omitted, isZh));
     } else {
@@ -553,7 +566,7 @@ export function generateOfflineSummary(
   lang: UiLanguage = meeting.language,
 ): string {
   const isZh = lang === "zh-CN";
-  const safeTitle = String(meeting.title || "Meeting Notes").replace(/[\r\n]+/g, " ").trim() || "Meeting Notes";
+  const safeTitle = cleanInlineSummaryText(meeting.title || "Meeting Notes") || "Meeting Notes";
 
   if (utterances.length === 0) {
     return isZh

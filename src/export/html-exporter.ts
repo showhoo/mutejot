@@ -27,14 +27,21 @@ export interface HtmlExportInput {
   lang?: UiLanguage;
 }
 
+const HTML_UNSAFE_CTRL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
+
+function escSafe(raw: string): string {
+  return escapeHtml(String(raw || "").replace(HTML_UNSAFE_CTRL_RE, ""));
+}
+
 function renderInlineSafeHtml(text: string): string {
+  const clean = String(text || "").replace(HTML_UNSAFE_CTRL_RE, "");
   const tokenRe = /(\*\*[^*]+\*\*|\*(?!\s)[^*]+(?<!\s)\*|`[^`]+`)/g;
   let out = "";
   let lastIdx = 0;
   let match: RegExpExecArray | null;
-  while ((match = tokenRe.exec(text)) !== null) {
+  while ((match = tokenRe.exec(clean)) !== null) {
     if (match.index > lastIdx) {
-      out += escapeHtml(text.slice(lastIdx, match.index));
+      out += escapeHtml(clean.slice(lastIdx, match.index));
     }
     const tok = match[0];
     if (tok.startsWith("**") && tok.endsWith("**")) {
@@ -46,8 +53,8 @@ function renderInlineSafeHtml(text: string): string {
     }
     lastIdx = match.index + tok.length;
   }
-  if (lastIdx < text.length) {
-    out += escapeHtml(text.slice(lastIdx));
+  if (lastIdx < clean.length) {
+    out += escapeHtml(clean.slice(lastIdx));
   }
   return out;
 }
@@ -97,7 +104,7 @@ function renderSummaryLinesHtml(markdown: string): string {
         .split("|")
         .map((c) => c.trim())
         .filter((c, idx, arr) => !(idx === 0 && !c) && !(idx === arr.length - 1 && !c));
-      parts.push("<table><thead><tr>" + headerCells.map((h) => `<th>${escapeHtml(h)}</th>`).join("") + "</tr></thead><tbody>");
+      parts.push('<div class="table-wrap"><table><thead><tr>' + headerCells.map((h) => `<th>${escSafe(h)}</th>`).join("") + "</tr></thead><tbody>");
       i += 2;
       while (i < lines.length && (lines[i] ?? "").trim().startsWith("|")) {
         const rowCells = (lines[i] ?? "")
@@ -108,7 +115,7 @@ function renderSummaryLinesHtml(markdown: string): string {
         parts.push("<tr>" + rowCells.map((rc) => `<td>${renderInlineSafeHtml(rc)}</td>`).join("") + "</tr>");
         i++;
       }
-      parts.push("</tbody></table>");
+      parts.push("</tbody></table></div>");
       continue;
     }
     if (/^\d+\.\s+/.test(trimmed)) {
@@ -171,13 +178,13 @@ export function exportInteractiveHtml(input: HtmlExportInput): string {
   const speakers = Array.from(speakerMap.values());
 
   const speakerOptionsHtml = speakers
-    .map((s) => `<option value="${escapeHtml(s.toLowerCase())}">${escapeHtml(s)}</option>`)
+    .map((s) => `<option value="${escSafe(s.toLowerCase())}">${escSafe(s)}</option>`)
     .join("");
 
   const speakerRowsHtml = analysis.speakerStats
     .map(
       (s) =>
-        `<tr><td>${escapeHtml(s.speaker)}</td><td class="num">${s.utteranceCount}</td><td class="num">${s.wordCount}</td><td class="num">${s.sharePercent.toFixed(1)}%</td></tr>`,
+        `<tr><td>${escSafe(s.speaker)}</td><td class="num">${s.utteranceCount}</td><td class="num">${s.wordCount}</td><td class="num">${s.sharePercent.toFixed(1)}%</td></tr>`,
     )
     .join("");
 
@@ -186,14 +193,15 @@ export function exportInteractiveHtml(input: HtmlExportInput): string {
       const ts = formatRelativeTime(u.relativeSec);
       const badgeHtml =
         u.tag !== "none"
-          ? `<span class="tag tag-${escapeHtml(u.tag)}">${escapeHtml(getTagIcon(u.tag))} ${escapeHtml(getTagLabel(u.tag, lang))}</span>`
+          ? `<span class="tag tag-${escSafe(u.tag)}">${escSafe(getTagIcon(u.tag))} ${escSafe(getTagLabel(u.tag, lang))}</span>`
           : "";
-      const cleanSpeaker = String(u.speaker || "").trim();
-      const searchBlob = `${cleanSpeaker} ${u.text}`.toLowerCase();
+      const cleanSpeaker = String(u.speaker || "").replace(HTML_UNSAFE_CTRL_RE, "").trim();
+      const cleanText = String(u.text || "").replace(HTML_UNSAFE_CTRL_RE, "");
+      const searchBlob = `${cleanSpeaker} ${cleanText}`.toLowerCase();
       return [
-        `<article class="utt-card" data-speaker="${escapeHtml(cleanSpeaker.toLowerCase())}" data-tag="${escapeHtml(u.tag)}" data-search="${escapeHtml(searchBlob)}">`,
-        `  <div class="utt-meta"><span class="ts">${escapeHtml(ts)}</span><strong class="spk">${escapeHtml(cleanSpeaker)}</strong>${badgeHtml}</div>`,
-        `  <p class="utt-text">${escapeHtml(u.text)}</p>`,
+        `<article class="utt-card" data-speaker="${escSafe(cleanSpeaker.toLowerCase())}" data-tag="${escSafe(u.tag)}" data-search="${escSafe(searchBlob)}">`,
+        `  <div class="utt-meta"><span class="ts">${escSafe(ts)}</span><strong class="spk">${escSafe(cleanSpeaker)}</strong>${badgeHtml}</div>`,
+        `  <p class="utt-text">${escSafe(cleanText)}</p>`,
         `</article>`,
       ].join("\n");
     })
@@ -207,8 +215,8 @@ export function exportInteractiveHtml(input: HtmlExportInput): string {
     analysis.speakerStats.length > 0
       ? [
           `<section class="panel"><h2>${isZh ? "发言占比统计" : "Speaker Breakdown"}</h2>`,
-          `<table><thead><tr><th>${isZh ? "发言人" : "Speaker"}</th><th class="num">${isZh ? "轮次" : "Turns"}</th><th class="num">${isZh ? "字/词数" : "Words"}</th><th class="num">${isZh ? "占比" : "Share"}</th></tr></thead>`,
-          `<tbody>${speakerRowsHtml}</tbody></table></section>`,
+          `<div class="table-wrap"><table><thead><tr><th>${isZh ? "发言人" : "Speaker"}</th><th class="num">${isZh ? "轮次" : "Turns"}</th><th class="num">${isZh ? "字/词数" : "Words"}</th><th class="num">${isZh ? "占比" : "Share"}</th></tr></thead>`,
+          `<tbody>${speakerRowsHtml}</tbody></table></div></section>`,
         ].join("")
       : "";
 
@@ -261,7 +269,7 @@ export function exportInteractiveHtml(input: HtmlExportInput): string {
     "})();",
   ].join("\n");
 
-  const safeTitle = escapeHtml(meeting.title || "MuteJot Meeting Notes");
+  const safeTitle = escSafe(meeting.title || "MuteJot Meeting Notes");
   const brandFooter = isZh
     ? "由 默记 MuteJot 纯本地离线生成 · 零云端上传"
     : "Generated 100% locally with MuteJot · Zero Cloud Uploads";
@@ -295,32 +303,37 @@ export function exportInteractiveHtml(input: HtmlExportInput): string {
     body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); line-height: 1.55; }
     .wrap { max-width: 960px; margin: 0 auto; padding: 24px 18px 48px; }
     header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
-    h1 { margin: 0 0 6px; font-size: 24px; line-height: 1.25; }
-    .meta { color: var(--muted); font-size: 13px; }
-    .header-actions { display: flex; gap: 8px; }
-    button, input, select { font: inherit; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); padding: 7px 11px; }
+    header > div:first-child { min-width: 0; flex: 1 1 280px; }
+    h1 { margin: 0 0 6px; font-size: 24px; line-height: 1.25; overflow-wrap: anywhere; word-break: break-word; }
+    .meta { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+    .header-actions { display: flex; gap: 8px; flex-shrink: 0; }
+    button, input, select { font: inherit; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); padding: 7px 11px; max-width: 100%; }
     :where(button, input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     button { cursor: pointer; font-weight: 600; }
     button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 16px; }
+    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 16px; min-width: 0; }
     .panel h2 { margin: 0 0 12px; font-size: 16px; }
     .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
-    .toolbar input { flex: 1 1 220px; }
+    .toolbar input { flex: 1 1 220px; min-width: 0; }
+    .toolbar select { max-width: 240px; }
     .count { font-size: 12px; color: var(--muted); margin-left: auto; }
+    .table-wrap { width: 100%; overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
-    th.num, td.num { text-align: right; }
-    .utt-card { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; page-break-inside: avoid; }
-    .utt-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 12px; }
-    .ts { font-family: ui-monospace, Consolas, monospace; color: var(--muted); background: var(--soft); padding: 1px 6px; border-radius: 4px; }
-    .utt-text { margin: 0; font-size: 14px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; overflow-wrap: anywhere; word-break: break-word; }
+    th.num, td.num { text-align: right; white-space: nowrap; }
+    .utt-card { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; page-break-inside: avoid; min-width: 0; }
+    .utt-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 12px; min-width: 0; }
+    .spk { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
+    .ts { font-family: ui-monospace, Consolas, monospace; color: var(--muted); background: var(--soft); padding: 1px 6px; border-radius: 4px; flex-shrink: 0; }
+    .utt-text { margin: 0; font-size: 14px; overflow-wrap: anywhere; word-break: break-word; }
     .tag { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); }
     .tag-highlight { background: rgba(245,158,11,0.16); border-color: #f59e0b; }
     .tag-action { background: rgba(16,185,129,0.16); border-color: #10b981; }
     .tag-decision { background: rgba(14,165,233,0.16); border-color: #0ea5e9; }
     .tag-question { background: rgba(139,92,246,0.16); border-color: #8b5cf6; }
+    .summary-body { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
     .summary-body blockquote { margin: 0 0 10px; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--soft); border-radius: 0 6px 6px 0; font-size: 13px; }
-    .summary-body code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: var(--soft); padding: 1px 5px; border-radius: 4px; }
+    .summary-body code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: var(--soft); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; word-break: break-word; }
     .summary-body hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
     footer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 24px; }
     @media print {

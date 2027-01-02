@@ -1926,10 +1926,10 @@ btnGenerate.addEventListener("click", () => {
     } finally {
       if (activeGenerateController === controller) {
         activeGenerateController = null;
+        isGenerating = false;
+        applyLocalizedLabels();
+        renderSelectedMeeting();
       }
-      isGenerating = false;
-      applyLocalizedLabels();
-      renderSelectedMeeting();
     }
   })();
 });
@@ -2152,10 +2152,10 @@ btnByokTest.addEventListener("click", () => {
     } finally {
       if (activeTestController === controller) {
         activeTestController = null;
+        isTestingConnection = false;
+        btnByokTest.disabled = false;
+        btnByokTest.textContent = t(currentLang, "byokTestBtn");
       }
-      isTestingConnection = false;
-      btnByokTest.disabled = false;
-      btnByokTest.textContent = t(currentLang, "byokTestBtn");
     }
   })();
 });

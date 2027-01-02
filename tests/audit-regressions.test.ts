@@ -1879,3 +1879,96 @@ test("GitHub Benchmark Alignment: teams.cloud.microsoft, 2026 Teams redesign, Zo
   assert.equal(emptyRegionRes.containerFound, false, "Non-caption generic region must NOT false-positive as CC container");
   assert.equal(emptyRegionRes.captions.length, 0);
 });
+
+test("Round-2 Adversarial Audit Regressions: C0 control-char stripping across SRT/VTT/MD/HTML/Summary, layout overflow CSS, caption-observer invalidation timer guard, and BYOK finally race guard", () => {
+  const now = 1_760_000_000_000;
+  const ctrl = "\x00\x08\x0b\x0c\x1f\x7f";
+  const CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+  const meeting = {
+    id: "m_r2",
+    title: `Hostile ${ctrl} -\x00-> <script>window.__xss=1</script> 👨‍👩‍👧‍👦`,
+    platform: "google-meet" as const,
+    url: "https://meet.google.com/abc-defg-hij",
+    startedAt: now,
+    endedAt: now + 60_000,
+    language: "en" as const,
+    participants: [`Alice${ctrl}-\x00->`],
+    utteranceCount: 1,
+    wordCount: 10,
+    tags: [],
+    status: "ended" as const,
+  };
+  const utterances: UtteranceRecord[] = [
+    {
+      id: "u_r2_1",
+      meetingId: "m_r2",
+      speaker: `Alice${ctrl}-\x00->`,
+      text: `We decided ${ctrl} to ship -\x00-> by Friday 👨‍👩‍👧‍👦`,
+      timestampMs: now + 1000,
+      relativeSec: 1,
+      tag: "action",
+      pinned: false,
+    },
+  ];
+
+  // 1. Offline summary, Markdown, SRT, WebVTT, and HTML must contain ZERO raw C0/DEL control chars
+  //    and block NUL-smuggled `-\x00->` arrows in SRT/VTT
+  const sumMd = generateOfflineSummary(meeting, utterances, "executive", "en");
+  assert.equal(CTRL_RE.test(sumMd), false, "Offline summary must strip C0 control chars");
+
+  const md = exportMarkdown({
+    meeting,
+    utterances,
+    summary: {
+      id: "s_r2",
+      meetingId: "m_r2",
+      provider: "offline",
+      templateId: "executive",
+      markdown: `## Notes\n- Line with ${ctrl} control bytes`,
+      createdAt: now,
+    },
+  });
+  assert.equal(CTRL_RE.test(md), false, "Markdown export must strip C0 control chars");
+
+  const srt = exportSrt(utterances);
+  assert.equal(CTRL_RE.test(srt), false, "SRT export must strip C0 control chars");
+  assert.equal(srt.split("\n").filter((l) => l.includes("-->")).length, 1, "SRT must neutralize NUL-smuggled -->");
+
+  const vtt = exportVtt(utterances, meeting.title);
+  assert.equal(CTRL_RE.test(vtt), false, "VTT export must strip C0 control chars");
+  assert.equal(vtt.split("\n").filter((l) => l.includes("-->")).length, 1, "VTT must neutralize NUL-smuggled -->");
+
+  const html = exportInteractiveHtml({
+    meeting,
+    utterances,
+    summary: {
+      id: "s_r2_h",
+      meetingId: "m_r2",
+      provider: "offline",
+      templateId: "executive",
+      markdown: sumMd,
+      createdAt: now,
+    },
+  });
+  assert.equal(CTRL_RE.test(html), false, "HTML export must strip C0 control chars");
+  assert.match(html, /\.table-wrap\s*\{[^}]*overflow-x:\s*auto/);
+  assert.match(html, /\.utt-text\s*\{[^}]*overflow-wrap:\s*anywhere/);
+
+  // 2. Hub/Sidebar CSS enforces overflow-wrap on long speaker names, summary output, BYOK error & toast
+  const css = fs.readFileSync(path.join(root, "extension", "styles", "ui.css"), "utf8");
+  assert.match(css, /\.speaker-name\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(css, /\.speaker-name-btn\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(css, /\.speaker-bar-meta-left\s*>\s*span:first-child\s*\{[^}]*text-overflow:\s*ellipsis/);
+  assert.match(css, /\.byok-test-status\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(css, /\.toast-bar\s*\{[^}]*overflow-wrap:\s*anywhere/);
+
+  // 3. caption-observer checks `if (disposed) return;` after scanAndSend & removes pagehide listener in teardown
+  const observerSrc = fs.readFileSync(path.join(root, "src", "content", "caption-observer.ts"), "utf8");
+  assert.match(observerSrc, /scanAndSend\(false\);\s*if \(disposed\) return;\s*throttleTimer = setTimeout/);
+  assert.match(observerSrc, /window\.removeEventListener\("pagehide", teardown\)/);
+
+  // 4. hub.ts guards BYOK loading-state reset inside controller identity checks
+  const hubSrc = fs.readFileSync(path.join(root, "src", "ui", "hub.ts"), "utf8");
+  assert.match(hubSrc, /if \(activeTestController === controller\)\s*\{\s*activeTestController = null;\s*isTestingConnection = false;/);
+  assert.match(hubSrc, /if \(activeGenerateController === controller\)\s*\{\s*activeGenerateController = null;\s*isGenerating = false;/);
+});

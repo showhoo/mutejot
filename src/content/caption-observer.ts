@@ -227,10 +227,13 @@ function initCaptionObserver(): void {
   }
 
   function showFlash(msg: string): void {
+    if (disposed) return;
     flashMessage = msg;
     renderPill();
     if (flashTimer) clearTimeout(flashTimer);
     flashTimer = setTimeout(() => {
+      flashTimer = null;
+      if (disposed) return;
       flashMessage = "";
       renderPill();
     }, 2200);
@@ -526,6 +529,7 @@ function initCaptionObserver(): void {
       rafId = null;
       if (disposed) return;
       scanAndSend(false);
+      if (disposed) return;
       throttleTimer = setTimeout(() => {
         throttleTimer = null;
         if (!disposed && pendingScan) {
@@ -664,6 +668,7 @@ function initCaptionObserver(): void {
     window.clearInterval(pollTimer);
     window.removeEventListener("popstate", onRouteEvent);
     window.removeEventListener("hashchange", onRouteEvent);
+    window.removeEventListener("pagehide", teardown);
     try {
       runtimeApi?.onMessage?.removeListener?.(onRuntimeMessage);
     } catch {

@@ -547,9 +547,11 @@ dialog p {
   color: var(--color-violet);
 }
 
-/* Popup Layout (360px) */
+/* Popup Layout (360-380px) */
 body.page-popup {
-  width: 360px;
+  min-width: 360px;
+  width: 100%;
+  max-width: 380px;
   min-height: 420px;
   max-height: 580px;
   overflow-y: auto;
@@ -668,8 +670,13 @@ body.page-popup {
   font-size: 11px;
   color: var(--text-secondary);
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 6px;
+  gap: 2px 6px;
+}
+
+.meeting-item-meta > span {
+  white-space: nowrap;
 }
 
 .empty-state {
@@ -891,12 +898,7 @@ body.page-sidebar {
 .tag-icon-btn.is-danger:focus-visible {
   color: var(--color-danger);
   border-color: var(--color-danger);
-  background: var(--danger-bg-light);
-}
-
-:root[data-theme="dark"] .tag-icon-btn.is-danger:hover,
-:root[data-theme="dark"] .tag-icon-btn.is-danger:focus-visible {
-  background: var(--danger-bg-dark);
+  background: var(--color-danger-bg);
 }
 
 .utt-edit-box {
@@ -986,6 +988,7 @@ body.page-hub {
 .hub-left,
 .hub-center,
 .hub-right {
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -1221,7 +1224,8 @@ body.page-hub {
 
 @media (max-width: 1080px) {
   .hub-shell {
-    grid-template-columns: 240px 1fr;
+    grid-template-columns: 240px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 46vh);
   }
   .hub-right {
     grid-column: 1 / -1;

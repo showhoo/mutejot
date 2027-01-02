@@ -659,12 +659,31 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
         const toastHiddenWhileDialogOpen = document.getElementById("hub-toast").hidden;
         const byokInlineNoticeVisible = !document.getElementById("byok-test-status").hidden;
 
-        // Test bare-host normalization on blur ("  api.openai.com/v1/  " -> "https://api.openai.com/v1")
+        // Test bare-host normalization on blur ("  api.openai.com/v1/  " -> "https://api.openai.com/v1") & clears aria-invalid
         const baseInput = document.getElementById("byok-baseurl");
+        const modelInput = document.getElementById("byok-model");
         baseInput.value = "  api.openai.com/v1/  ";
         baseInput.dispatchEvent(new Event("input", { bubbles: true }));
         baseInput.dispatchEvent(new Event("blur", { bubbles: true }));
         const normalizedUrlValue = baseInput.value;
+        const normalizedUrlAriaInvalid = baseInput.getAttribute("aria-invalid");
+
+        // Test insecure remote http:// URL sets aria-invalid="true" immediately on blur
+        baseInput.value = "http://evil.example.com/v1";
+        baseInput.dispatchEvent(new Event("input", { bubbles: true }));
+        baseInput.dispatchEvent(new Event("blur", { bubbles: true }));
+        const insecureHttpBlurAriaInvalid = baseInput.getAttribute("aria-invalid");
+
+        // Test whitespace-only model name fails validation and keeps dialog open
+        baseInput.value = "http://127.0.0.1:11434";
+        baseInput.dispatchEvent(new Event("input", { bubbles: true }));
+        baseInput.dispatchEvent(new Event("blur", { bubbles: true }));
+        modelInput.value = "   ";
+        modelInput.dispatchEvent(new Event("input", { bubbles: true }));
+        document.getElementById("dlg-byok-save").click();
+        const whitespaceModelBlocked = dlg.open && modelInput.getAttribute("aria-invalid") === "true";
+        modelInput.value = "gpt-4o-mini";
+        modelInput.dispatchEvent(new Event("input", { bubbles: true }));
 
         // Test invalid URL submit validation
         baseInput.value = "not-a-valid-url";
@@ -791,6 +810,9 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
           toastHiddenWhileDialogOpen,
           byokInlineNoticeVisible,
           normalizedUrlValue,
+          normalizedUrlAriaInvalid,
+          insecureHttpBlurAriaInvalid,
+          whitespaceModelBlocked,
           dialogClosedAfterCancel: !dlg.open,
           byokReturnValueAfterClose,
           ariaInvalidAfterSubmit,
@@ -840,6 +862,9 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
     assert.equal(hubCheck.toastHiddenWhileDialogOpen, true);
     assert.equal(hubCheck.byokInlineNoticeVisible, true);
     assert.equal(hubCheck.normalizedUrlValue, "https://api.openai.com/v1");
+    assert.equal(hubCheck.normalizedUrlAriaInvalid, "false");
+    assert.equal(hubCheck.insecureHttpBlurAriaInvalid, "true");
+    assert.equal(hubCheck.whitespaceModelBlocked, true);
     assert.equal(hubCheck.dialogClosedAfterCancel, true);
     assert.equal(hubCheck.byokReturnValueAfterClose, "");
     assert.equal(hubCheck.ariaInvalidAfterSubmit, "true");

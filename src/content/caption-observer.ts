@@ -206,10 +206,24 @@ function initCaptionObserver(): void {
   shadow.appendChild(styleNode);
   shadow.appendChild(pillContainer);
 
+  let bodyObserved = false;
+
+  function ensureBodyObserver(): void {
+    if (!bodyObserved && document.body && !disposed) {
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+      bodyObserved = true;
+    }
+  }
+
   function mountHost(): void {
     if (!host.isConnected && document.body) {
       document.body.appendChild(host);
     }
+    ensureBodyObserver();
   }
 
   function showFlash(msg: string): void {
@@ -523,7 +537,11 @@ function initCaptionObserver(): void {
   }
 
   // Register background command listener
-  const onRuntimeMessage = (msg: RuntimeMessage) => {
+  const onRuntimeMessage = (
+    msg: RuntimeMessage,
+    _sender?: unknown,
+    sendResponse?: (res: { ok: boolean }) => void,
+  ) => {
     if (disposed) return;
     if (msg?.type === "MUTEJOT_HUD_COMMAND") {
       if (
@@ -535,9 +553,25 @@ function initCaptionObserver(): void {
       } else if (msg.command === "flash" && msg.flashText) {
         showFlash(msg.flashText);
       }
+      try {
+        sendResponse?.({ ok: true });
+      } catch {
+        // ignore closed message channel
+      }
     }
   };
   runtimeApi?.onMessage?.addListener?.(onRuntimeMessage);
+
+  // Observe caption DOM mutations without blocking the meeting main thread
+  const observer = new MutationObserver((mutations) => {
+    if (disposed) return;
+    // Ignore mutations originating from our own host
+    for (const m of mutations) {
+      if (m.target === host || host.contains(m.target)) continue;
+      scheduleScan();
+      break;
+    }
+  });
 
   // Mount HUD and announce session to background
   mountHost();
@@ -552,17 +586,6 @@ function initCaptionObserver(): void {
   }).then((res) => {
     if (!disposed && initialRouteSeq === routeSeq && res?.state) {
       syncFromState(res.state);
-    }
-  });
-
-  // Observe caption DOM mutations without blocking the meeting main thread
-  const observer = new MutationObserver((mutations) => {
-    if (disposed) return;
-    // Ignore mutations originating from our own host
-    for (const m of mutations) {
-      if (m.target === host || host.contains(m.target)) continue;
-      scheduleScan();
-      break;
     }
   });
 
@@ -606,13 +629,7 @@ function initCaptionObserver(): void {
     }
   }
 
-  if (document.body) {
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-    });
-  }
+  ensureBodyObserver();
   syncZoomIframeObserver();
 
   const onRouteEvent = () => {

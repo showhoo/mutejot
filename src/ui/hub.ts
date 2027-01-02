@@ -67,6 +67,7 @@ import {
   sendRuntimeMessage,
   subscribeLanguagePreference,
   subscribeThemePreference,
+  syncFieldValidationState,
 } from "../shared/platform.js";
 import {
   createId,
@@ -1991,6 +1992,16 @@ function validateByokBaseUrlField(): { baseUrlVal: string; originPattern: string
   return { baseUrlVal: normalized, originPattern };
 }
 
+function validateByokModelField(): string {
+  const trimmed = byokModelInput.value.trim();
+  if (trimmed.length < 2) {
+    byokModelInput.setCustomValidity(t(currentLang, "byokModelError"));
+  } else {
+    byokModelInput.setCustomValidity("");
+  }
+  return trimmed;
+}
+
 function openByokDialog(initialFeedback?: { msg: string; state: "neutral" | "ok" | "err" }): void {
   resetFormValidationState(byokForm);
   byokProviderSelect.value = byokSettings.provider;
@@ -2037,8 +2048,20 @@ byokBaseUrlInput.addEventListener("input", () => {
 byokBaseUrlInput.addEventListener("blur", () => {
   if (byokBaseUrlInput.value.trim()) {
     validateByokBaseUrlField();
+    syncFieldValidationState(byokBaseUrlInput);
   }
   syncByokKeyStatus();
+});
+
+byokModelInput.addEventListener("input", () => {
+  byokModelInput.setCustomValidity("");
+});
+
+byokModelInput.addEventListener("blur", () => {
+  if (byokModelInput.value) {
+    validateByokModelField();
+    syncFieldValidationState(byokModelInput);
+  }
 });
 
 byokProviderSelect.addEventListener("change", () => {
@@ -2077,6 +2100,7 @@ btnByokTest.addEventListener("click", () => {
   if (isTestingConnection) return;
 
   const { baseUrlVal, originPattern } = validateByokBaseUrlField();
+  const modelVal = validateByokModelField();
   if (!byokForm.checkValidity()) {
     focusFirstInvalidField(byokForm);
     return;
@@ -2097,7 +2121,7 @@ btnByokTest.addEventListener("click", () => {
   const candidateSettings: ByokSettings = {
     provider: candidateProvider,
     baseUrl: baseUrlVal,
-    model: byokModelInput.value.trim(),
+    model: modelVal,
     apiKey: candidateKey,
     templateId: summaryTemplateId,
   };
@@ -2139,6 +2163,7 @@ btnByokTest.addEventListener("click", () => {
 byokForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const { baseUrlVal } = validateByokBaseUrlField();
+  const modelVal = validateByokModelField();
 
   if (!byokForm.checkValidity()) {
     focusFirstInvalidField(byokForm);
@@ -2154,7 +2179,7 @@ byokForm.addEventListener("submit", async (ev) => {
   const nextSettings: ByokSettings = {
     provider: nextProvider,
     baseUrl: baseUrlVal,
-    model: byokModelInput.value.trim(),
+    model: modelVal,
     apiKey: nextApiKey,
     templateId: summaryTemplateId,
   };

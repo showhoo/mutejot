@@ -618,6 +618,15 @@ export function resetFormValidationState(form: HTMLFormElement): void {
   }
 }
 
+export function syncFieldValidationState(
+  ctrl: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
+): boolean {
+  const isInvalid = !ctrl.validity.valid;
+  ctrl.setAttribute("aria-invalid", isInvalid ? "true" : "false");
+  linkFieldError(ctrl, isInvalid);
+  return !isInvalid;
+}
+
 export function focusFirstInvalidField(form: HTMLFormElement): HTMLElement | null {
   for (const ctrl of Array.from(form.elements)) {
     if (

@@ -8,7 +8,7 @@
 
 **MuteJot** (`mutejot@isot.si`)은 **Google Meet**, **Microsoft Teams 웹**, **Zoom 웹**을 지원하는 프라이버시 우선 Manifest V3 브라우저 확장 프로그램입니다 (**Firefox 140+** 데스크톱 & Android `142+`, **Chrome / Edge 120+**). 회의에서 기본 자막(CC)만 켜면 외부 클라우드 업로드 없이 발화자별 자막 정리, 오프라인 요약, Word / Markdown / SRT / PDF 내보내기를 바로 이용할 수 있습니다.
 
-<p align="center"><a href="https://isot.si/mutejot/">홈페이지</a> · <a href="https://isot.si/mutejot/privacy/">개인정보처리방침</a> · <a href="BUILD.md">빌드 가이드</a> · <a href="LICENSE">라이선스</a></p>
+<p align="center"><b><a href="https://microsoftedge.microsoft.com/addons/detail/eimgmdeokmoiabeelmekhhiggelpglom">Microsoft Edge에 설치</a></b> · <a href="https://isot.si/mutejot/">홈페이지</a> · <a href="https://isot.si/mutejot/privacy/">개인정보처리방침</a> · <a href="BUILD.md">빌드 가이드</a> · <a href="LICENSE">라이선스</a></p>
 
 ---
 

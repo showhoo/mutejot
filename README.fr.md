@@ -8,7 +8,7 @@
 
 **MuteJot** (`mutejot@isot.si`) est une extension navigateur Manifest V3 respectueuse de la vie privée pour **Firefox 140+** (ordinateur & Android `142+`) et **Chrome / Edge 120+**. Activez simplement les sous-titres natifs (CC) sur **Google Meet**, **Microsoft Teams Web** ou **Zoom Web** : MuteJot organise tout sur votre appareil sans envoi dans le cloud.
 
-<p align="center"><a href="https://isot.si/mutejot/">Site web</a> · <a href="https://isot.si/mutejot/privacy/">Confidentialité</a> · <a href="BUILD.md">Guide de compilation</a> · <a href="LICENSE">Licence</a></p>
+<p align="center"><b><a href="https://microsoftedge.microsoft.com/addons/detail/eimgmdeokmoiabeelmekhhiggelpglom">Installer sur Microsoft Edge</a></b> · <a href="https://isot.si/mutejot/">Site web</a> · <a href="https://isot.si/mutejot/privacy/">Confidentialité</a> · <a href="BUILD.md">Guide de compilation</a> · <a href="LICENSE">Licence</a></p>
 
 ---
 

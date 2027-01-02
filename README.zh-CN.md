@@ -8,7 +8,7 @@
 
 **默记 MuteJot**（`mutejot@isot.si`）专为 **Google Meet**、**Microsoft Teams 网页版** 与 **Zoom 网页版** 打造，原生兼容 **Firefox 140+**（桌面端与 Android `142+`）和 **Chrome / Edge 120+**。开会时只需打开会议自带的 CC 字幕，默记就会在本地静默整理逐字稿、提炼待办与决策，并免费导出原生 Word、Markdown、字幕文件和 PDF。
 
-<p align="center"><a href="https://isot.si/zh/mutejot/">产品主页</a> · <a href="https://isot.si/mutejot/privacy/">隐私政策</a> · <a href="BUILD.md">构建说明</a> · <a href="CHROMEWEBSTORE.md">商店说明</a> · <a href="LICENSE">MIT 协议</a></p>
+<p align="center"><b><a href="https://microsoftedge.microsoft.com/addons/detail/eimgmdeokmoiabeelmekhhiggelpglom">Microsoft Edge 商店安装</a></b> · <a href="https://isot.si/zh/mutejot/">产品主页</a> · <a href="https://isot.si/mutejot/privacy/">隐私政策</a> · <a href="BUILD.md">构建说明</a> · <a href="CHROMEWEBSTORE.md">商店说明</a> · <a href="LICENSE">MIT 协议</a></p>
 
 ---
 

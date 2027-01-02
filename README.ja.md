@@ -8,7 +8,7 @@
 
 **MuteJot** (`mutejot@isot.si`) は、**Google Meet**・**Microsoft Teams Web**・**Zoom Web** に対応したローカル完結型の Manifest V3 ブラウザ拡張機能です（**Firefox 140+** デスクトップ / Android `142+` および **Chrome / Edge 120+** 対応）。会議の標準字幕（CC）をオンにするだけで、発話者ごとの整理・オフライン要約・Word / Markdown / SRT / PDF 出力までクラウド送信ゼロで完結します。
 
-<p align="center"><a href="https://isot.si/mutejot/">ホームページ</a> · <a href="https://isot.si/mutejot/privacy/">プライバシーポリシー</a> · <a href="BUILD.md">ビルドガイド</a> · <a href="LICENSE">ライセンス</a></p>
+<p align="center"><b><a href="https://microsoftedge.microsoft.com/addons/detail/eimgmdeokmoiabeelmekhhiggelpglom">Microsoft Edge でインストール</a></b> · <a href="https://isot.si/mutejot/">ホームページ</a> · <a href="https://isot.si/mutejot/privacy/">プライバシーポリシー</a> · <a href="BUILD.md">ビルドガイド</a> · <a href="LICENSE">ライセンス</a></p>
 
 ---
 

@@ -8,7 +8,7 @@
 
 **MuteJot** (`mutejot@isot.si`) es una extensión Manifest V3 privada para **Firefox 140+** (escritorio y Android `142+`) y **Chrome / Edge 120+**. Activa los subtítulos nativos (CC) en **Google Meet**, **Microsoft Teams Web** o **Zoom Web** y obtén minutas estructuradas, seguimiento de tareas y exportaciones gratuitas sin subir tus reuniones a la nube.
 
-<p align="center"><a href="https://isot.si/mutejot/">Sitio web</a> · <a href="https://isot.si/mutejot/privacy/">Privacidad</a> · <a href="BUILD.md">Guía de compilación</a> · <a href="LICENSE">Licencia</a></p>
+<p align="center"><b><a href="https://microsoftedge.microsoft.com/addons/detail/eimgmdeokmoiabeelmekhhiggelpglom">Instalar en Microsoft Edge</a></b> · <a href="https://isot.si/mutejot/">Sitio web</a> · <a href="https://isot.si/mutejot/privacy/">Privacidad</a> · <a href="BUILD.md">Guía de compilación</a> · <a href="LICENSE">Licencia</a></p>
 
 ---
 

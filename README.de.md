@@ -8,7 +8,7 @@
 
 **MuteJot** (`mutejot@isot.si`) ist eine datenschutzfreundliche Manifest-V3-Browsererweiterung für **Firefox 140+** (Desktop & Android `142+`) und **Chrome / Edge 120+**. Aktivieren Sie einfach die nativen Untertitel (CC) in **Google Meet**, **Microsoft Teams Web** oder **Zoom Web** — MuteJot fasst alles lokal zusammen und exportiert kostenlos nach Word, Markdown, SRT/VTT und PDF.
 
-<p align="center"><a href="https://isot.si/mutejot/">Startseite</a> · <a href="https://isot.si/mutejot/privacy/">Datenschutz</a> · <a href="BUILD.md">Build-Anleitung</a> · <a href="LICENSE">Lizenz</a></p>
+<p align="center"><b><a href="https://microsoftedge.microsoft.com/addons/detail/eimgmdeokmoiabeelmekhhiggelpglom">Für Microsoft Edge installieren</a></b> · <a href="https://isot.si/mutejot/">Startseite</a> · <a href="https://isot.si/mutejot/privacy/">Datenschutz</a> · <a href="BUILD.md">Build-Anleitung</a> · <a href="LICENSE">Lizenz</a></p>
 
 ---
 

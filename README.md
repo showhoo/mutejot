@@ -8,7 +8,7 @@
 
 **MuteJot (默记)** (`mutejot@isot.si`) lets you keep full meeting notes from **Google Meet**, **Microsoft Teams**, and **Zoom Web** without inviting an awkward recording bot or uploading private calls to the cloud. Turn on native captions (CC) during your call, star key moments as you listen, and generate structured summaries and Word / Markdown / PDF exports right inside **Firefox 140+** (Desktop & Android `142+`) or **Chrome / Edge 120+**.
 
-<p align="center"><a href="https://isot.si/mutejot/">Homepage</a> · <a href="https://isot.si/mutejot/privacy/">Privacy Policy</a> · <a href="BUILD.md">AMO Build Guide</a> · <a href="CHROMEWEBSTORE.md">Chrome Web Store Spec</a> · <a href="LICENSE">License</a></p>
+<p align="center"><b><a href="https://microsoftedge.microsoft.com/addons/detail/eimgmdeokmoiabeelmekhhiggelpglom">Install on Microsoft Edge</a></b> · <a href="https://isot.si/mutejot/">Homepage</a> · <a href="https://isot.si/mutejot/privacy/">Privacy Policy</a> · <a href="BUILD.md">AMO Build Guide</a> · <a href="CHROMEWEBSTORE.md">Chrome Web Store Spec</a> · <a href="LICENSE">License</a></p>
 
 ---
 
@@ -70,7 +70,8 @@ Generated packages in `dist-extension/`:
 
 ### Load Unpacked Locally
 - **Firefox 140+**: Open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…** → select `dist-firefox/manifest.json`.
-- **Chrome / Edge 120+**: Open `chrome://extensions` → enable **Developer mode** → **Load unpacked** → select `dist-chromium/`.
+- **Microsoft Edge (1-Click Store Install)**: [Install from Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/eimgmdeokmoiabeelmekhhiggelpglom)
+- **Chrome / Edge 120+ (Load Unpacked)**: Open `chrome://extensions` → enable **Developer mode** → **Load unpacked** → select `dist-chromium/`.
 
 ---
 

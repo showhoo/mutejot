@@ -1,6 +1,6 @@
 # Chrome Web Store Listing — MuteJot — No-Bot Local Meeting Notes
 
-> Last Updated: 2026-12-31
+> Last Updated: 2027-01-02
 
 ## Store Listing
 
@@ -44,18 +44,20 @@ English (with built-in Simplified Chinese `zh_CN` localization)
 
 ## Graphics & Assets
 
+> **Chrome Web Store Upload Note**: Upload the 3 purified desktop screenshots under `assets/cws-screenshots/` (1280×800 PNG) plus `assets/store-screenshots/promo-small-440x280.png` (440×280 PNG). Existing `assets/store-screenshots/01..03` remain intact for Firefox AMO / Edge archives.
+
 | Asset | Dimensions | Status | Filename |
 |-------|-----------|--------|----------|
 | Store Icon [REQUIRED] | 128×128 PNG (CWS) / 300×300 PNG (Edge) | Ready | `extension/icons/icon-128.png` / `assets/store-screenshots/edge-logo-300x300.png` |
 | Small Promo Tile [RECOMMENDED] | 440×280 PNG | Ready | `assets/store-screenshots/promo-small-440x280.png` |
-| Screenshot 1 [REQUIRED] | 1280×800 | Ready | `assets/store-screenshots/01-silent-meeting-captions-and-live-sidebar.png` |
-| Screenshot 2 [RECOMMENDED] | 1280×800 | Ready | `assets/store-screenshots/02-offline-and-byok-ai-meeting-summaries.png` |
-| Screenshot 3 [RECOMMENDED] | 1280×800 | Ready | `assets/store-screenshots/03-five-offline-exporters-and-privacy-vault.png` |
+| Screenshot 1 [REQUIRED] | 1280×800 | Ready | `assets/cws-screenshots/01-silent-meeting-captions-and-live-sidebar.png` |
+| Screenshot 2 [RECOMMENDED] | 1280×800 | Ready | `assets/cws-screenshots/02-offline-and-byok-ai-meeting-summaries.png` |
+| Screenshot 3 [RECOMMENDED] | 1280×800 | Ready | `assets/cws-screenshots/03-five-offline-exporters-and-privacy-vault.png` |
 
 ### Screenshot Notes
-1. **Screenshot 1**: Live Google Meet / Teams call view with MuteJot's unobtrusive floating control pill and Chrome Side Panel displaying real-time speaker-grouped captions and 1-click highlight/action tags.
-2. **Screenshot 2**: MuteJot Meeting Vault showing a structured offline meeting summary (decisions, action item checkboxes, speaker share bars) alongside the optional BYOK AI / local Ollama settings dialog.
-3. **Screenshot 3**: Export toolbar highlighting Word (`.docx`), Markdown (`.md`), SRT/VTT subtitles, and interactive A4 print-ready HTML output — all generated locally with zero cloud uploads.
+1. **Screenshot 1**: Live Google Meet call view with MuteJot's non-intrusive floating control pill and Chrome Side Panel displaying real-time speaker-grouped captions, 1-click highlight/action tags, and live talk share.
+2. **Screenshot 2**: MuteJot Meeting Vault showing a structured offline meeting summary (decisions, action item checkboxes, open questions) alongside the optional direct BYOK AI / local Ollama providers and 6 built-in prompt templates.
+3. **Screenshot 3**: Export hub highlighting Word (`.docx`), Markdown (`.md`), SRT/VTT subtitles, interactive A4 print-ready HTML, and the private local Meeting Vault with portable JSON backup — all generated locally with zero cloud uploads.
 
 ---
 
@@ -63,12 +65,14 @@ English (with built-in Simplified Chinese `zh_CN` localization)
 
 | Permission | Type | Justification |
 |------------|------|---------------|
-| `storage` | permissions | Persists active meeting capture state, theme/language preferences, and optional user-entered BYOK AI provider settings strictly in local browser storage. |
-| `unlimitedStorage` | permissions | Allows users to store long multi-hour meeting transcripts and summaries in local IndexedDB without hitting the default 5 MB quota. |
-| `tabs` | permissions | Identifies the active meeting tab to synchronize the floating control pill, cleanly stops recording when the meeting tab closes, and opens the full-page Meeting Vault tab. |
+| `storage` | permissions | Persists active meeting capture state across background wakeups, theme/language preferences, and optional user-entered BYOK AI provider settings strictly in local browser storage (never synced to cloud). |
+| `unlimitedStorage` | permissions | Allows users to store long multi-hour meeting transcripts and summaries locally on their device without hitting the default 5 MB storage quota. |
+| `tabs` | permissions | Identifies the active meeting tab to synchronize the floating control pill, detects when the user closes or navigates away from a meeting tab to cleanly stop recording, and opens the full-page Meeting Vault tab. |
 | `sidePanel` | permissions | Displays the real-time live caption feed, keyword search, quick tagging, and offline summary drawer in Chrome's native Side Panel alongside active calls. |
-| `https://meet.google.com/*`, `https://teams.microsoft.com/*`, `https://teams.cloud.microsoft/*`, `https://teams.live.com/*`, `https://*.zoom.us/*`, `https://app.zoom.us/*` | host_permissions | Scoped exclusively to the three supported browser meeting platforms (including new Microsoft Teams web host `teams.cloud.microsoft`) so MuteJot can observe live closed captions directly on the page without adding a meeting bot. |
-| `https://api.openai.com/*`, `https://api.anthropic.com/*`, `https://generativelanguage.googleapis.com/*`, `http://127.0.0.1/*`, `http://localhost/*`, `https://*/*` | optional_host_permissions | Not requested at install. Requested dynamically for a single chosen origin only when a user explicitly configures and invokes the optional BYOK AI or local Ollama summary feature. |
+| `https://meet.google.com/*`, `https://teams.microsoft.com/*`, `https://teams.cloud.microsoft/*`, `https://teams.live.com/*`, `https://*.zoom.us/*`, `https://app.zoom.us/*` | host_permissions | Scoped exclusively to the three supported browser meeting platforms (Google Meet, Microsoft Teams Web including `teams.cloud.microsoft` and `teams.live.com`, and Zoom Web including `app.zoom.us`) so MuteJot can observe live closed captions directly on the meeting tab without adding a meeting bot. Zero broad wildcards are requested at install. |
+| `https://api.openai.com/*`, `https://api.anthropic.com/*`, `https://generativelanguage.googleapis.com/*` | optional_host_permissions | Not requested at install. Declared for MuteJot's built-in cloud BYOK AI presets (OpenAI, Anthropic Claude, Google Gemini); requested dynamically for a single chosen origin only when the user explicitly clicks Test Connection or Generate Summary in BYOK mode. |
+| `http://127.0.0.1/*`, `http://localhost/*` | optional_host_permissions | Not requested at install. Requested dynamically only when the user explicitly configures and invokes a local on-device Ollama server (`127.0.0.1` or `localhost`). |
+| `https://*/*` | optional_host_permissions | Not requested at install and NEVER requested as a wildcard at runtime. Declared solely so users who enter a custom HTTPS OpenAI-compatible AI endpoint (such as DeepSeek, Groq, OpenRouter, or a self-hosted enterprise HTTPS gateway) can grant single-origin runtime access (`https://<chosen-host>/*`) via Chrome's permission prompt upon clicking Test Connection or Generate Summary. |
 
 ---
 
@@ -134,4 +138,4 @@ https://isot.si/mutejot/privacy/
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 0.1.0 | 2026-12-31 | Initial dual-browser MV3 release: no-bot live caption capture for Google Meet, Microsoft Teams Web, and Zoom Web; streaming caption deduplication & speaker stats; 100% offline instant summary engine; optional direct BYOK AI & local Ollama client with 6 templates; 5 zero-dependency offline exporters (Markdown, native Word .docx, SRT/VTT, interactive HTML/PDF, JSON backup). | Draft |
+| 0.1.0 | 2027-01-02 | Initial dual-browser MV3 release prepared for Chrome Web Store: no-bot live caption capture for Google Meet, Microsoft Teams Web, and Zoom Web; streaming caption deduplication & speaker stats; 100% offline instant summary engine; optional direct BYOK AI & local Ollama client with 6 templates; 5 offline exporters (Markdown, native Word .docx, SRT/VTT, interactive HTML/PDF, JSON backup); purified CWS desktop screenshots & complete permission justifications. | Ready for CWS Submission |

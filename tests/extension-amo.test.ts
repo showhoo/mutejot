@@ -182,6 +182,33 @@ test("Packaged .xpi, -source.zip, and chromium .zip archives verify CRC32 integr
   const bgJs = decodeUtf8(xpiEntries.get("background.js")!);
   assert.ok(bgJs.split("\n").length > 80, "Firefox background.js must be readable unminified JS");
 
+  const crEntries = await readZipEntries(new Uint8Array(fs.readFileSync(crZipPath)));
+  for (const expected of [
+    "manifest.json",
+    "background.js",
+    "caption-observer.js",
+    "popup.html",
+    "popup.js",
+    "sidebar.html",
+    "sidebar.js",
+    "hub.html",
+    "hub.js",
+    "styles/ui.css",
+  ]) {
+    assert.ok(crEntries.has(expected), `Missing ${expected} in Chromium ZIP`);
+  }
+  for (const key of crEntries.keys()) {
+    assert.ok(!key.endsWith(".map"), `Source map forbidden in Chromium ZIP: ${key}`);
+    assert.ok(!key.endsWith(".md"), `Markdown doc forbidden in Chromium ZIP: ${key}`);
+    assert.ok(!key.endsWith(".ts"), `TypeScript source forbidden in Chromium ZIP: ${key}`);
+    assert.ok(!key.includes("test"), `Test file forbidden in Chromium ZIP: ${key}`);
+  }
+  const crManifestInZip = JSON.parse(decodeUtf8(crEntries.get("manifest.json")!));
+  assert.equal(crManifestInZip.browser_specific_settings, undefined);
+  assert.equal(crManifestInZip.sidebar_action, undefined);
+  assert.deepEqual(crManifestInZip.permissions, ["storage", "unlimitedStorage", "tabs", "sidePanel"]);
+  assert.equal(crManifestInZip.host_permissions.length, 6);
+
   const srcEntries = await readZipEntries(new Uint8Array(fs.readFileSync(srcZipPath)));
   assert.ok(srcEntries.has("package.json"));
   assert.ok(srcEntries.has("tsconfig.json"));

@@ -777,6 +777,25 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
         const hubLastCardText =
           document.querySelector("#hub-transcript-list .utterance-card:last-of-type .utterance-text")?.textContent || "";
 
+        // Verify Hub isot.si official & privacy links in EN, then toggle to zh-CN and back to EN
+        const hubHomeEl = document.getElementById("hub-link-home");
+        const hubPrivacyEl = document.getElementById("hub-link-privacy");
+        const hubEnHomeHref = hubHomeEl?.getAttribute("href");
+        const hubEnPrivacyHref = hubPrivacyEl?.getAttribute("href");
+        const hubEnPrivacyText = hubPrivacyEl?.textContent;
+        const hubLinksSafeAttrs =
+          hubHomeEl?.getAttribute("target") === "_blank" &&
+          hubHomeEl?.getAttribute("rel") === "noopener noreferrer" &&
+          hubPrivacyEl?.getAttribute("target") === "_blank" &&
+          hubPrivacyEl?.getAttribute("rel") === "noopener noreferrer";
+        document.getElementById("hub-btn-lang").click();
+        await new Promise((r) => setTimeout(r, 40));
+        const hubZhHomeHref = hubHomeEl?.getAttribute("href");
+        const hubZhPrivacyHref = hubPrivacyEl?.getAttribute("href");
+        const hubZhPrivacyText = hubPrivacyEl?.textContent;
+        document.getElementById("hub-btn-lang").click();
+        await new Promise((r) => setTimeout(r, 40));
+
         return {
           emptyUttSearchDisabled,
           emptySumModeDisabled,
@@ -823,7 +842,14 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
           hubWindowInitialCards,
           hubLoadMoreInitial,
           hubCardsAfterManualNote,
-          hubLastCardText
+          hubLastCardText,
+          hubEnHomeHref,
+          hubEnPrivacyHref,
+          hubEnPrivacyText,
+          hubLinksSafeAttrs,
+          hubZhHomeHref,
+          hubZhPrivacyHref,
+          hubZhPrivacyText
         };
       })()`,
       true,
@@ -876,6 +902,13 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
     assert.equal(hubCheck.hubLoadMoreInitial, true);
     assert.equal(hubCheck.hubCardsAfterManualNote, 261);
     assert.equal(hubCheck.hubLastCardText, "Manual note #261 must be revealed");
+    assert.equal(hubCheck.hubLinksSafeAttrs, true);
+    assert.equal(hubCheck.hubEnHomeHref, "https://isot.si/mutejot/");
+    assert.equal(hubCheck.hubEnPrivacyHref, "https://isot.si/mutejot/privacy/");
+    assert.equal(hubCheck.hubEnPrivacyText, "Privacy");
+    assert.equal(hubCheck.hubZhHomeHref, "https://isot.si/zh/mutejot/");
+    assert.equal(hubCheck.hubZhPrivacyHref, "https://isot.si/zh/mutejot/privacy/");
+    assert.equal(hubCheck.hubZhPrivacyText, "隐私");
 
     // ------------------------------------------------------------------------
     // PART B2: Popup Idle State & Sidebar Language-Synced Summary Drawer + Filter Clear
@@ -891,17 +924,43 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
     }
     await sleep(150);
     const popupCheck = await cdp.evaluate<any>(
-      `(() => ({
-        idleGuideVisible: !document.getElementById("idle-guide").hidden,
-        statsHiddenInIdle: document.getElementById("active-stats").hidden,
-        pauseHiddenInIdle: document.getElementById("btn-toggle-capture").hidden,
-        highlightHiddenInIdle: document.getElementById("btn-highlight").hidden,
-        actionHiddenInIdle: document.getElementById("btn-action").hidden,
-        quickDemoVisibleInIdle: !document.getElementById("btn-quick-demo").hidden,
-        sidebarEnabled: !document.getElementById("btn-sidebar").disabled,
-        recentItemsCount: document.querySelectorAll("#recent-list .meeting-item").length
-      }))()`,
-      false,
+      `(async () => {
+        const homeEl = document.getElementById("popup-link-home");
+        const privEl = document.getElementById("popup-link-privacy");
+        const enHome = homeEl?.getAttribute("href");
+        const enPriv = privEl?.getAttribute("href");
+        const enPrivTxt = privEl?.textContent;
+        const safeAttrs =
+          homeEl?.getAttribute("target") === "_blank" &&
+          homeEl?.getAttribute("rel") === "noopener noreferrer" &&
+          privEl?.getAttribute("target") === "_blank" &&
+          privEl?.getAttribute("rel") === "noopener noreferrer";
+        document.getElementById("btn-lang").click();
+        await new Promise((r) => setTimeout(r, 40));
+        const zhHome = homeEl?.getAttribute("href");
+        const zhPriv = privEl?.getAttribute("href");
+        const zhPrivTxt = privEl?.textContent;
+        document.getElementById("btn-lang").click();
+        await new Promise((r) => setTimeout(r, 40));
+        return {
+          idleGuideVisible: !document.getElementById("idle-guide").hidden,
+          statsHiddenInIdle: document.getElementById("active-stats").hidden,
+          pauseHiddenInIdle: document.getElementById("btn-toggle-capture").hidden,
+          highlightHiddenInIdle: document.getElementById("btn-highlight").hidden,
+          actionHiddenInIdle: document.getElementById("btn-action").hidden,
+          quickDemoVisibleInIdle: !document.getElementById("btn-quick-demo").hidden,
+          sidebarEnabled: !document.getElementById("btn-sidebar").disabled,
+          recentItemsCount: document.querySelectorAll("#recent-list .meeting-item").length,
+          enHome,
+          enPriv,
+          enPrivTxt,
+          safeAttrs,
+          zhHome,
+          zhPriv,
+          zhPrivTxt
+        };
+      })()`,
+      true,
     );
     assert.equal(popupCheck.idleGuideVisible, true);
     assert.equal(popupCheck.statsHiddenInIdle, true);
@@ -911,6 +970,13 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
     assert.equal(popupCheck.quickDemoVisibleInIdle, true);
     assert.equal(popupCheck.sidebarEnabled, true);
     assert.ok(popupCheck.recentItemsCount >= 1);
+    assert.equal(popupCheck.safeAttrs, true);
+    assert.equal(popupCheck.enHome, "https://isot.si/mutejot/");
+    assert.equal(popupCheck.enPriv, "https://isot.si/mutejot/privacy/");
+    assert.equal(popupCheck.enPrivTxt, "Privacy");
+    assert.equal(popupCheck.zhHome, "https://isot.si/zh/mutejot/");
+    assert.equal(popupCheck.zhPriv, "https://isot.si/zh/mutejot/privacy/");
+    assert.equal(popupCheck.zhPrivTxt, "隐私");
 
     await cdp.send("Page.navigate", { url: `${baseUrl}/ext/sidebar.html` });
     for (let i = 0; i < 60; i++) {
@@ -938,11 +1004,24 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
         document.getElementById("sb-btn-summary").click();
         await new Promise((r) => setTimeout(r, 80));
         const enSummaryText = document.getElementById("sb-summary-body").textContent || "";
+        const sbHomeEl = document.getElementById("sb-link-home");
+        const sbPrivEl = document.getElementById("sb-link-privacy");
+        const sbEnHome = sbHomeEl?.getAttribute("href");
+        const sbEnPriv = sbPrivEl?.getAttribute("href");
+        const sbEnPrivTxt = sbPrivEl?.textContent;
+        const sbLinksSafeAttrs =
+          sbHomeEl?.getAttribute("target") === "_blank" &&
+          sbHomeEl?.getAttribute("rel") === "noopener noreferrer" &&
+          sbPrivEl?.getAttribute("target") === "_blank" &&
+          sbPrivEl?.getAttribute("rel") === "noopener noreferrer";
 
-        // Switch language while summary drawer is open -> summary body MUST re-render in Chinese!
+        // Switch language while summary drawer is open -> summary body & isot.si links MUST re-render in Chinese!
         document.getElementById("sb-btn-lang").click();
         await new Promise((r) => setTimeout(r, 80));
         const zhSummaryText = document.getElementById("sb-summary-body").textContent || "";
+        const sbZhHome = sbHomeEl?.getAttribute("href");
+        const sbZhPriv = sbPrivEl?.getAttribute("href");
+        const sbZhPrivTxt = sbPrivEl?.textContent;
 
         // Search zero-match -> shows Clear filters CTA -> click restores lines (window reset to 150)
         const sbSearch = document.getElementById("sb-search");
@@ -961,6 +1040,13 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
           sbScrollTopAfterEarlier,
           enSummaryText,
           zhSummaryText,
+          sbLinksSafeAttrs,
+          sbEnHome,
+          sbEnPriv,
+          sbEnPrivTxt,
+          sbZhHome,
+          sbZhPriv,
+          sbZhPrivTxt,
           hasSbClearBtn,
           restoredCount
         };
@@ -977,6 +1063,13 @@ test("Live Headless Chrome CDP E2E: Google Meet caption observer (Closed Shadow 
     );
     assert.match(sidebarCheck.enSummaryText, /100% Offline Summary/);
     assert.match(sidebarCheck.zhSummaryText, /100% 本地离线纪要/);
+    assert.equal(sidebarCheck.sbLinksSafeAttrs, true);
+    assert.equal(sidebarCheck.sbEnHome, "https://isot.si/mutejot/");
+    assert.equal(sidebarCheck.sbEnPriv, "https://isot.si/mutejot/privacy/");
+    assert.equal(sidebarCheck.sbEnPrivTxt, "Privacy");
+    assert.equal(sidebarCheck.sbZhHome, "https://isot.si/zh/mutejot/");
+    assert.equal(sidebarCheck.sbZhPriv, "https://isot.si/zh/mutejot/privacy/");
+    assert.equal(sidebarCheck.sbZhPrivTxt, "隐私");
     assert.equal(sidebarCheck.hasSbClearBtn, true);
     assert.equal(sidebarCheck.restoredCount, 150);
 

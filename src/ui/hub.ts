@@ -174,6 +174,9 @@ const fileImportInput = document.getElementById("hub-file-import") as HTMLInputE
 const meetingSearchInput = document.getElementById("hub-meeting-search") as HTMLInputElement;
 const platformFilterSelect = document.getElementById("hub-platform-filter") as HTMLSelectElement;
 const meetingListEl = document.getElementById("hub-meeting-list")!;
+const brandFooterEl = document.getElementById("hub-brand-footer");
+const linkHomeEl = document.getElementById("hub-link-home") as HTMLAnchorElement | null;
+const linkPrivacyEl = document.getElementById("hub-link-privacy") as HTMLAnchorElement | null;
 
 const titleInput = document.getElementById("hub-title-input") as HTMLInputElement;
 const btnDelete = document.getElementById("hub-btn-delete") as HTMLButtonElement;
@@ -383,6 +386,17 @@ function applyLocalizedLabels(): void {
   applyDocumentLanguage(currentLang, t(currentLang, "pageTitleHub"));
   brandTitle.textContent = t(currentLang, "brandName");
   brandSub.textContent = t(currentLang, "brandSub");
+  if (brandFooterEl) {
+    brandFooterEl.setAttribute("aria-label", t(currentLang, "ariaBrandLinks"));
+  }
+  if (linkHomeEl) {
+    linkHomeEl.href = t(currentLang, "linkHomeUrl");
+    linkHomeEl.textContent = t(currentLang, "linkHomeLabel");
+  }
+  if (linkPrivacyEl) {
+    linkPrivacyEl.href = t(currentLang, "linkPrivacyUrl");
+    linkPrivacyEl.textContent = t(currentLang, "linkPrivacyLabel");
+  }
   btnByok.textContent = t(currentLang, "byokSettings");
   btnLang.textContent = t(currentLang, "langToggle");
 

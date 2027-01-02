@@ -288,6 +288,11 @@ const STRINGS: Record<UiLanguage, Record<string, string>> = {
     hudExpand: "Expand MuteJot pill",
     loadMoreCaptions: "Show more captions ({count} remaining)",
     loadEarlierCaptions: "Show earlier captions ({count} more)",
+    linkHomeLabel: "isot.si/mutejot",
+    linkHomeUrl: "https://isot.si/mutejot/",
+    linkPrivacyLabel: "Privacy",
+    linkPrivacyUrl: "https://isot.si/mutejot/privacy/",
+    ariaBrandLinks: "MuteJot official website and privacy policy",
   },
   "zh-CN": {
     brandName: "默记 MuteJot",
@@ -446,6 +451,11 @@ const STRINGS: Record<UiLanguage, Record<string, string>> = {
     hudExpand: "展开默记悬浮胶囊",
     loadMoreCaptions: "加载更多字幕（剩余 {count} 条）",
     loadEarlierCaptions: "查看更早字幕（还有 {count} 条）",
+    linkHomeLabel: "isot.si/mutejot",
+    linkHomeUrl: "https://isot.si/zh/mutejot/",
+    linkPrivacyLabel: "隐私",
+    linkPrivacyUrl: "https://isot.si/zh/mutejot/privacy/",
+    ariaBrandLinks: "默记 MuteJot 官网与隐私政策",
   },
 };
 

@@ -339,9 +339,29 @@ function auditTargetBuild(targetDir, flavor) {
       if (/\son[a-z]+\s*=/i.test(html)) {
         errors.push(`[${flavor}] Inline HTML event handler forbidden in ${rel}`);
       }
-      const htmlNoPlaceholders = html.replace(/\bplaceholder\s*=\s*["'][^"']*["']/gi, "");
-      if (/https?:\/\//i.test(htmlNoPlaceholders)) {
-        errors.push(`[${flavor}] External http(s) URL forbidden in ${rel}`);
+      const anchorTags = html.match(/<a\b[^>]*>/gi) || [];
+      for (const aTag of anchorTags) {
+        const hrefMatch = /\bhref\s*=\s*["']([^"']+)["']/i.exec(aTag);
+        if (hrefMatch && /^https?:\/\//i.test(hrefMatch[1])) {
+          if (!/^https:\/\/isot\.si\/(?:zh\/)?mutejot\/(?:privacy\/)?$/i.test(hrefMatch[1])) {
+            errors.push(`[${flavor}] Non-allowlisted external link in ${rel}: ${hrefMatch[1]}`);
+          }
+          if (!/\btarget\s*=\s*["']_blank["']/i.test(aTag)) {
+            errors.push(`[${flavor}] External link missing target="_blank" in ${rel}: ${aTag}`);
+          }
+          if (!/\brel\s*=\s*["'][^"']*\bnoopener\b[^"']*\bnoreferrer\b[^"']*["']/i.test(aTag)) {
+            errors.push(`[${flavor}] External link missing rel="noopener noreferrer" in ${rel}: ${aTag}`);
+          }
+        }
+      }
+      const htmlNoSafeLinks = html
+        .replace(/\bplaceholder\s*=\s*["'][^"']*["']/gi, "")
+        .replace(
+          /<a\b[^>]*\bhref\s*=\s*["']https:\/\/isot\.si\/(?:zh\/)?mutejot\/(?:privacy\/)?["'][^>]*>/gi,
+          "",
+        );
+      if (/https?:\/\//i.test(htmlNoSafeLinks)) {
+        errors.push(`[${flavor}] External http(s) resource URL forbidden in ${rel}`);
       }
     } else if (file.endsWith(".css")) {
       const css = fs.readFileSync(file, "utf8");

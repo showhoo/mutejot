@@ -83,6 +83,9 @@ const btnQuickDemo = document.getElementById("btn-quick-demo") as HTMLButtonElem
 const recentLabel = document.getElementById("recent-label")!;
 const btnOpenHub = document.getElementById("btn-open-hub") as HTMLButtonElement;
 const recentListEl = document.getElementById("recent-list")!;
+const brandFooterEl = document.getElementById("popup-brand-footer");
+const linkHomeEl = document.getElementById("popup-link-home") as HTMLAnchorElement | null;
+const linkPrivacyEl = document.getElementById("popup-link-privacy") as HTMLAnchorElement | null;
 const toastEl = document.getElementById("popup-toast")!;
 
 function showToast(message: string): void {
@@ -107,6 +110,17 @@ function render(): void {
     currentLang,
     requiresWindowIdForSidebar() ? "openSidePanel" : "openSidebar",
   );
+  if (brandFooterEl) {
+    brandFooterEl.setAttribute("aria-label", t(currentLang, "ariaBrandLinks"));
+  }
+  if (linkHomeEl) {
+    linkHomeEl.href = t(currentLang, "linkHomeUrl");
+    linkHomeEl.textContent = t(currentLang, "linkHomeLabel");
+  }
+  if (linkPrivacyEl) {
+    linkPrivacyEl.href = t(currentLang, "linkPrivacyUrl");
+    linkPrivacyEl.textContent = t(currentLang, "linkPrivacyLabel");
+  }
 
   const themeUi = formatThemeButtonLabel(currentLang, currentTheme, true);
   btnTheme.textContent = themeUi.text;

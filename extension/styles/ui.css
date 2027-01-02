@@ -551,6 +551,8 @@ dialog p {
 
 /* Popup Layout (360-380px) */
 body.page-popup {
+  display: flex;
+  flex-direction: column;
   min-width: 360px;
   width: 100%;
   max-width: 380px;
@@ -560,10 +562,56 @@ body.page-popup {
 }
 
 .popup-body {
-  padding: 12px 14px 14px;
+  flex: 1 0 auto;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* Subtle Brand & Privacy Footer Links */
+.brand-footer,
+.brand-footer-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-secondary);
+}
+
+.brand-footer {
+  padding: 7px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.brand-footer-inline {
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.brand-footer-link {
+  color: var(--text-secondary);
+  text-decoration: none;
+  font-weight: 500;
+  border-radius: 3px;
+  white-space: nowrap;
+  transition: color 120ms ease;
+}
+
+.brand-footer-link:hover {
+  color: var(--color-accent-btn-bg);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.brand-footer-link:focus-visible {
+  color: var(--text-primary);
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
 .card {

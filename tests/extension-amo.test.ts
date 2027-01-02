@@ -140,8 +140,30 @@ test("Zero eval, new Function, innerHTML, inline scripts, or remote URLs; Modern
           assert.match(tag, /\bsrc\s*=\s*["'][^"']+["']/i, `Inline script in ${file}: ${tag}`);
         }
         assert.equal(/\son[a-z]+\s*=/i.test(html), false, `Inline handler in ${file}`);
-        const htmlNoPlaceholders = html.replace(/\bplaceholder\s*=\s*["'][^"']*["']/gi, "");
-        assert.equal(/https?:\/\//i.test(htmlNoPlaceholders), false, `External URL in ${file}`);
+        const anchorTags = html.match(/<a\b[^>]*>/gi) ?? [];
+        for (const aTag of anchorTags) {
+          const hrefMatch = /\bhref\s*=\s*["']([^"']+)["']/i.exec(aTag);
+          if (hrefMatch && /^https?:\/\//i.test(hrefMatch[1]!)) {
+            assert.match(
+              hrefMatch[1]!,
+              /^https:\/\/isot\.si\/(?:zh\/)?mutejot\/(?:privacy\/)?$/i,
+              `Non-allowlisted external link in ${file}: ${hrefMatch[1]}`,
+            );
+            assert.match(aTag, /\btarget\s*=\s*["']_blank["']/i, `Missing target="_blank" in ${file}`);
+            assert.match(
+              aTag,
+              /\brel\s*=\s*["'][^"']*\bnoopener\b[^"']*\bnoreferrer\b[^"']*["']/i,
+              `Missing rel="noopener noreferrer" in ${file}`,
+            );
+          }
+        }
+        const htmlNoSafeLinks = html
+          .replace(/\bplaceholder\s*=\s*["'][^"']*["']/gi, "")
+          .replace(
+            /<a\b[^>]*\bhref\s*=\s*["']https:\/\/isot\.si\/(?:zh\/)?mutejot\/(?:privacy\/)?["'][^>]*>/gi,
+            "",
+          );
+        assert.equal(/https?:\/\//i.test(htmlNoSafeLinks), false, `External resource URL in ${file}`);
         assert.match(html, /<meta\s+name=["']color-scheme["']\s+content=["']light dark["']\s*>/i);
         // Native <dialog> must not carry redundant role="dialog" or aria-modal
         const dialogTags = html.match(/<dialog\b[^>]*>/gi) ?? [];
@@ -224,5 +246,27 @@ test("Packaged .xpi, -source.zip, and chromium .zip archives verify CRC32 integr
     assert.ok(!key.startsWith("node_modules/"), "node_modules must be excluded from -source.zip");
     assert.ok(!key.startsWith("dist-firefox/"), "dist-firefox must be excluded from -source.zip");
     assert.ok(!key.startsWith(".git/"), ".git must be excluded from -source.zip");
+  }
+});
+
+test("All MuteJot UI pages (popup, sidebar, hub) include hardened isot.si official and privacy links", () => {
+  const pages = [
+    { file: "popup.html", homeId: "popup-link-home", privacyId: "popup-link-privacy" },
+    { file: "sidebar.html", homeId: "sb-link-home", privacyId: "sb-link-privacy" },
+    { file: "hub.html", homeId: "hub-link-home", privacyId: "hub-link-privacy" },
+  ];
+
+  for (const dir of [extDir, distFirefox, distChromium]) {
+    for (const page of pages) {
+      const html = fs.readFileSync(path.join(dir, page.file), "utf8");
+      const homeRe = new RegExp(
+        `<a\\b[^>]*id="${page.homeId}"[^>]*href="https:\\/\\/isot\\.si\\/mutejot\\/"[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*>isot\\.si\\/mutejot<\\/a>`,
+      );
+      const privacyRe = new RegExp(
+        `<a\\b[^>]*id="${page.privacyId}"[^>]*href="https:\\/\\/isot\\.si\\/mutejot\\/privacy\\/"[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*>Privacy<\\/a>`,
+      );
+      assert.match(html, homeRe, `Missing official isot.si link in ${path.relative(root, path.join(dir, page.file))}`);
+      assert.match(html, privacyRe, `Missing privacy isot.si link in ${path.relative(root, path.join(dir, page.file))}`);
+    }
   }
 });

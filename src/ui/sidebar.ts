@@ -100,6 +100,9 @@ const noteInput = document.getElementById("sb-note-text") as HTMLInputElement;
 const noteTagSelect = document.getElementById("sb-note-tag") as HTMLSelectElement;
 const noteSubmit = document.getElementById("sb-note-submit") as HTMLButtonElement;
 const noteError = document.getElementById("sb-note-error")!;
+const brandFooterEl = document.getElementById("sb-brand-footer");
+const linkHomeEl = document.getElementById("sb-link-home") as HTMLAnchorElement | null;
+const linkPrivacyEl = document.getElementById("sb-link-privacy") as HTMLAnchorElement | null;
 const toastEl = document.getElementById("sb-toast")!;
 
 function showToast(msg: string): void {
@@ -357,6 +360,17 @@ function render(
   btnCopyMd.textContent = t(currentLang, "copyMarkdown");
   btnCloseSummary.setAttribute("aria-label", t(currentLang, "ariaCloseSummary"));
   summaryHeading.textContent = t(currentLang, "modeOffline");
+  if (brandFooterEl) {
+    brandFooterEl.setAttribute("aria-label", t(currentLang, "ariaBrandLinks"));
+  }
+  if (linkHomeEl) {
+    linkHomeEl.href = t(currentLang, "linkHomeUrl");
+    linkHomeEl.textContent = t(currentLang, "linkHomeLabel");
+  }
+  if (linkPrivacyEl) {
+    linkPrivacyEl.href = t(currentLang, "linkPrivacyUrl");
+    linkPrivacyEl.textContent = t(currentLang, "linkPrivacyLabel");
+  }
   localizeNoteTagSelect();
 
   const themeUi = formatThemeButtonLabel(currentLang, currentTheme, true);
